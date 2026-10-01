@@ -121,14 +121,13 @@ public partial class App : Application
             window.AppWindow.SetIcon(icon);
         }
 
+        // A file activation opens only that file; a bare launch may restore
+        // the saved session. SingleInstance.Initial already parses both CLI
+        // arguments and the packaged File activation before XAML starts.
+        var initial = SingleInstance.Initial;
+        window.RestoreSessionOnStartup = !initial.HasPaths;
         window.Activate();
 
-        // "Rune.exe <file.pdf> [--page N] [--zoom Z] [--new-window]" — the file
-        // path is how Explorer launches the default handler; --page/--zoom are
-        // for scripted testing. SingleInstance parsed it before XAML started,
-        // from the activation args (Store file association) or the command
-        // line (portable exe).
-        var initial = SingleInstance.Initial;
         if (initial.HasPaths)
         {
             await window.OpenFromLaunchAsync(initial);
