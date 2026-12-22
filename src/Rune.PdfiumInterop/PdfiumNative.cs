@@ -175,6 +175,9 @@ public static class PdfiumNative
 
     public static IntPtr CreateNewDocument() => NativeMethods.FPDF_CreateNewDocument();
 
+    public static IntPtr NewPage(IntPtr document, int index, double width, double height)
+        => NativeMethods.FPDFPage_New(document, index, width, height);
+
     /// <summary>Opens a document over a caller-pinned buffer (pin for the document's whole life).</summary>
     public static IntPtr LoadMemDocument(IntPtr pinnedData, long size, string? password)
         => NativeMethods.FPDF_LoadMemDocument64(pinnedData, (UIntPtr)size, password);

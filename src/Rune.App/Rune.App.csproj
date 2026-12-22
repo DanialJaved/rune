@@ -94,4 +94,7 @@
     <ProjectReference Include="..\Rune.Engine\Rune.Engine.csproj" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(RuneBenchmark)' == 'true' And '$(WindowsPackageType)' == 'None'">
+    <DefineConstants>$(DefineConstants);RUNE_BENCHMARK</DefineConstants>
+  </PropertyGroup>
 </Project>

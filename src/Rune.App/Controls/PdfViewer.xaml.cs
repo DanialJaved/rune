@@ -34,12 +34,12 @@ public enum FitMode
 /// </summary>
 public sealed partial class PdfViewer : UserControl
 {
-    private const double MinZoom = 0.1;
-    private const double MaxZoom = 6.4;
-    // A full 1024x1024 BGRA tile is 4 MB, so this is ~64 tiles. At maximum zoom
-    // one 612pt page alone needs a 5x5 grid, and two pages can be visible — the
-    // old 128 MB budget made those evict each other before they were ever drawn.
-    private const long TileCacheBudgetBytes = 256L * 1024 * 1024;
+    private const double MinZoom = ViewerGeometry.MinZoom;
+    private const double MaxZoom = ViewerGeometry.MaxZoom;
+    // Size for the viewport plus prefetch, with headroom for recently seen tiles.
+    private const long MinTileBytes = 32L * 1024 * 1024;
+    private long _tileBudget = MinTileBytes;
+    private int _surfaceGeneration;
     private const int PreviewCacheCapacity = 64;
     private const float PreviewTargetWidthPx = 216f;
 
@@ -80,6 +80,7 @@ public sealed partial class PdfViewer : UserControl
     // intent and apply it on the first real SizeChanged.
     private bool _pendingFit;
     private (double Zoom, int Rotation, double Fraction)? _pendingRestore;
+    private int _navigationVersion;
 
     // ScrollViewer.ViewportWidth/Height are refreshed during the ScrollViewer's
     // OWN arrange pass, which runs *after* its SizeChanged event. Reading them
@@ -88,8 +89,9 @@ public sealed partial class PdfViewer : UserControl
     // time the sidebar toggled. SizeChanged hands us the authoritative new size,
     // so we prefer it for the duration of that handler only.
     private Size _sizeChangedViewport;
-    private double ViewportW => _sizeChangedViewport.Width > 0 ? _sizeChangedViewport.Width : Scroller.ViewportWidth;
-    private double ViewportH => _sizeChangedViewport.Height > 0 ? _sizeChangedViewport.Height : Scroller.ViewportHeight;
+    private double ViewportW => ViewerGeometry.Extent(_sizeChangedViewport.Width, Scroller.ActualWidth, Scroller.ViewportWidth);
+    private double ViewportH => ViewerGeometry.Extent(_sizeChangedViewport.Height, Scroller.ActualHeight, Scroller.ViewportHeight);
+    private DipRect Viewport => new(Scroller.HorizontalOffset, Scroller.VerticalOffset, ViewportW, ViewportH);
 
     private bool ViewportReady => ViewportW > 50 && ViewportH > 50;
 
@@ -186,9 +188,6 @@ public sealed partial class PdfViewer : UserControl
 
     internal Task<T> RunOnRenderThreadAsync<T>(PdfWorkPriority priority, Func<T> operation)
         => _scheduler.RunAsync(priority, operation);
-
-    public bool CanGoBack => _back.Count > 0;
-    public bool CanGoForward => _forward.Count > 0;
 
     /// <summary>Current scroll position as a 0–1 fraction of total document height (for session restore).</summary>
     public double ScrollFraction =>
@@ -380,24 +379,52 @@ public sealed partial class PdfViewer : UserControl
         // page and thumbnails both blank, permanently.
         Unloaded += (_, _) =>
         {
+            if (_displayRoot is not null)
+            {
+                _displayRoot.Changed -= DisplayRoot_Changed;
+                _displayRoot = null;
+            }
+            _desiredTimer.Stop();
             _schedulerStopped = true;
             _scheduler.Dispose();
+            ClearCaches();
+            ClearPageTextCache();
         };
         Loaded += (_, _) =>
         {
+            _displayRoot = XamlRoot;
+            if (_displayRoot is not null)
+            {
+                _displayRoot.Changed += DisplayRoot_Changed;
+                DisplayRoot_Changed(_displayRoot, null);
+            }
             if (!_schedulerStopped)
             {
                 return;
             }
             _schedulerStopped = false;
             _scheduler = new RenderScheduler(OnTileRendered);
-            // Nothing has changed about the view, so nothing else will ask.
-            RequestDesiredUpdate();
+            _scheduler.SetDocument(_document);
+            Canvas.Invalidate();
+            UpdateDesiredTiles();
+            PrefetchVisiblePageData();
         };
     }
 
     /// <summary>True while the render thread is stopped because the tab is not on screen.</summary>
     private bool _schedulerStopped;
+
+    private XamlRoot? _displayRoot;
+    private double _lastDisplayScale = 1;
+
+    // Moving between monitors can change pixel density without changing DIP size.
+    private void DisplayRoot_Changed(XamlRoot root, XamlRootChangedEventArgs? args)
+    {
+        if (_lastDisplayScale == root.RasterizationScale) return;
+        _lastDisplayScale = root.RasterizationScale;
+        Canvas.Invalidate();
+        RequestDesiredUpdate();
+    }
 
     private double DisplayScale => XamlRoot?.RasterizationScale ?? 1.0;
     private float RenderScale => (float)(_zoom * DisplayScale);
@@ -433,6 +460,7 @@ public sealed partial class PdfViewer : UserControl
             _document.FormPageInvalidated -= OnFormPageInvalidated;
         }
 
+        _pendingPinch = null;
         _document = document;
         ClearFormState();
         if (document is not null)
@@ -452,10 +480,7 @@ public sealed partial class PdfViewer : UserControl
         _links.Clear();
         _linksRequested.Clear();
         ClearPageTextCache();
-        _selection = null;
-        _selectionPage = -1;
-        _selectionAnchorChar = -1;
-        _isSelecting = false;
+        ClearSelectionState();
         _searchByPage.Clear();
         _activeHit = null;
 
@@ -479,7 +504,7 @@ public sealed partial class PdfViewer : UserControl
             Canvas.Height = 0;
             _pendingFit = true;
         }
-        Scroller.ChangeView(0, 0, null, disableAnimation: true);
+        Scroller.ChangeView(0, 0, 1f, disableAnimation: true);
         Canvas.Invalidate();
         UpdateDesiredTiles();
         PrefetchVisiblePageData(); // ChangeView(0,0) on a fresh doc fires no ViewChanged
@@ -501,12 +526,26 @@ public sealed partial class PdfViewer : UserControl
         SetZoom(zoom <= 0 ? 1.0 : zoom);
         if (_layout is not null)
         {
-            Scroller.ChangeView(null, scrollFraction * _layout.TotalHeight, null, disableAnimation: true);
+            // A reopened tab may still be in its first arrange pass. Until the
+            // ScrollViewer measures the new canvas it clamps every offset to 0.
+            // Opening the sidebar can replace the layout during the first
+            // arrange. Restore against the measured layout for this document.
+            var document = _document;
+            int version = ++_navigationVersion;
+            _dispatcher.TryEnqueue(() =>
+            {
+                if (version != _navigationVersion || document != _document) return;
+                Scroller.UpdateLayout();
+                if (_layout is null || document != _document) return;
+                Scroller.ChangeView(null, scrollFraction * _layout.TotalHeight, null, disableAnimation: true);
+                RequestDesiredUpdate();
+            });
         }
     }
 
     private void ClearCaches()
     {
+        _surfaceGeneration++;
         foreach (var (bitmap, _) in _tiles.Values)
         {
             bitmap.Dispose();
@@ -549,17 +588,16 @@ public sealed partial class PdfViewer : UserControl
         _fitMode = fitMode;
         if (_layout is null || Math.Abs(newZoom - _zoom) < 0.0001)
         {
+            bool changed = _zoom != newZoom;
             _zoom = newZoom;
             RebuildLayout();
+            if (changed) ZoomChanged?.Invoke(this, _zoom);
             return;
         }
 
-        var viewportPoint = viewportAnchor ?? new Point(Scroller.ViewportWidth / 2, Scroller.ViewportHeight / 2);
+        var viewportPoint = viewportAnchor ?? new Point(ViewportW / 2, ViewportH / 2);
 
-        // Capture in PAGE space before the layout changes. Scaling the scroll
-        // offset by the zoom ratio instead would assume document space scales
-        // purely with zoom — it doesn't, and the error accumulates once per
-        // page gap (see ZoomAnchor).
+        // Recentring can change the canvas origin even when page spacing scales.
         var anchor = ZoomAnchor.Capture(
             _layout, Scroller.HorizontalOffset, Scroller.VerticalOffset, viewportPoint.X, viewportPoint.Y);
 
@@ -599,12 +637,16 @@ public sealed partial class PdfViewer : UserControl
         // ChangeView refuses (and returns false) if the ScrollViewer isn't in a
         // state to move yet. Silently ignoring that leaves the view parked in
         // the wrong place, so try once more after the current layout pass.
+        var originalLayout = _layout;
         _dispatcher.TryEnqueue(() =>
         {
-            if (_layout is not null)
+            if (_layout == originalLayout && (zoomFactor is null || _pendingPinch is not null))
             {
                 var (retryX, retryY) = ZoomAnchor.Restore(_layout, anchor, viewportPoint.X, viewportPoint.Y);
-                Scroller.ChangeView(Math.Max(0, retryX), Math.Max(0, retryY), zoomFactor, disableAnimation: true);
+                if (Scroller.ChangeView(Math.Max(0, retryX), Math.Max(0, retryY), zoomFactor, disableAnimation: true))
+                {
+                    RequestDesiredUpdate();
+                }
             }
         });
     }
@@ -621,17 +663,15 @@ public sealed partial class PdfViewer : UserControl
             _pendingFit = true; // never fit against a guessed viewport size
             return;
         }
-        double usableWidth = ViewportW - 2 * PageLayout.Margin;
-        double usableHeight = ViewportH - 2 * PageLayout.Margin;
-
+        const double padding = 2 * PageLayout.Margin;
         var size = _pageSizes[Math.Clamp(_currentPage, 0, _pageSizes.Length - 1)];
         double pageW = _rotation % 2 == 0 ? size.Width : size.Height;
         double pageH = _rotation % 2 == 0 ? size.Height : size.Width;
 
         double zoom = _fitMode switch
         {
-            FitMode.FitWidth => usableWidth / _pageSizes.Max(s => _rotation % 2 == 0 ? s.Width : s.Height),
-            FitMode.FitPage => Math.Min(usableWidth / pageW, usableHeight / pageH),
+            FitMode.FitWidth => ViewportW / (_pageSizes.Max(s => _rotation % 2 == 0 ? s.Width : s.Height) + padding),
+            FitMode.FitPage => Math.Min(ViewportW / (pageW + padding), ViewportH / (pageH + padding)),
             _ => _zoom,
         };
         // Anchor at the viewport's top-left so the reading position scales
@@ -696,6 +736,7 @@ public sealed partial class PdfViewer : UserControl
     /// <summary>Scrolls to a page. Prev/next paging passes recordHistory:false; jumps pass true.</summary>
     public void GoToPage(int pageIndex, bool recordHistory = false)
     {
+        _navigationVersion++;
         if (_layout is null || _document is null)
         {
             return;
@@ -706,7 +747,7 @@ public sealed partial class PdfViewer : UserControl
         }
         pageIndex = Math.Clamp(pageIndex, 0, _document.PageCount - 1);
         var rect = _layout.GetPageRect(pageIndex);
-        Scroller.ChangeView(null, Math.Max(0, rect.Y - PageLayout.PageGap / 2), null, disableAnimation: true);
+        Scroller.ChangeView(null, Math.Max(0, rect.Y - PageLayout.PageGap * _zoom / 2), null, disableAnimation: true);
     }
 
     /// <summary>Smooth line-scroll for keyboard navigation (vim j/k).</summary>
@@ -715,7 +756,7 @@ public sealed partial class PdfViewer : UserControl
 
     /// <summary>Scroll by a fraction of the viewport height (Space / Shift+Space).</summary>
     public void ScrollByViewport(double fraction)
-        => Scroller.ChangeView(null, Scroller.VerticalOffset + Scroller.ViewportHeight * fraction, null);
+        => Scroller.ChangeView(null, Scroller.VerticalOffset + ViewportH * fraction, null);
 
     public void ScrollHorizontally(int steps)
         => Scroller.ChangeView(Scroller.HorizontalOffset + steps * 60, null, null);
@@ -761,6 +802,7 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
 
+        if (!_rebasingZoom) UpdatePinchLimits();
         _layout = new PageLayout(_pageSizes, _zoom, _rotation, ViewportW, ViewportH);
         Canvas.Width = _layout.TotalWidth;
         Canvas.Height = _layout.TotalHeight;
@@ -809,7 +851,8 @@ public sealed partial class PdfViewer : UserControl
         }
         finally
         {
-            // Later calls must read the live (by then correct) viewport.
+            // Recheck after arrange, when offsets and raster scale have settled.
+            if (_document is not null && ViewportReady) RequestDesiredUpdate();
             _sizeChangedViewport = default;
         }
     }
@@ -819,8 +862,16 @@ public sealed partial class PdfViewer : UserControl
     /// <summary>True while a touch/touchpad pinch is actually in flight.</summary>
     private bool _manipulating;
 
-    /// <summary>Reentry guard for the ZoomFactor self-heal in UpdateDesiredTiles.</summary>
-    private bool _healingZoom;
+    // Until ChangeView actually resets the native factor, it represents a
+    // zoom already applied to the layout. Never multiply it in a second time.
+    private PageAnchor? _pendingPinch;
+
+    private void UpdatePinchLimits()
+    {
+        var limits = ViewerGeometry.PinchLimits(_zoom);
+        Scroller.MinZoomFactor = limits.Min;
+        Scroller.MaxZoomFactor = limits.Max;
+    }
 
     private void Scroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
@@ -829,14 +880,14 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
 
-        // Pinch (touch/touchpad) and Ctrl+wheel zoom arrive as ScrollViewer
+        // Pinch (touch/touchpad) arrives as ScrollViewer
         // ZoomFactor changes: the canvas raster-scales during the gesture
         // (instant, slightly blurry), and when the gesture settles we fold
         // the factor into the real zoom and re-render crisp ("rebase").
         float factor = Scroller.ZoomFactor;
-        if (Math.Abs(factor - 1f) > 0.001f)
+        if (_pendingPinch is not null || factor != 1f)
         {
-            if (!e.IsIntermediate)
+            if (!e.IsIntermediate && !_manipulating)
             {
                 RebaseZoom(factor);
             }
@@ -865,7 +916,7 @@ public sealed partial class PdfViewer : UserControl
     /// <summary>Coalesced <see cref="UpdateDesiredTiles"/> (plus page/prefetch upkeep).</summary>
     private void RequestDesiredUpdate()
     {
-        if (!_desiredTimer.IsRunning)
+        if (!_schedulerStopped && !_desiredTimer.IsRunning)
         {
             _desiredTimer.Start();
         }
@@ -873,7 +924,7 @@ public sealed partial class PdfViewer : UserControl
 
     private void RebaseZoom(float factor)
     {
-        if (_layout is null)
+        if (_layout is null || _rebasingZoom || _layout.PageCount == 0)
         {
             return;
         }
@@ -881,21 +932,27 @@ public sealed partial class PdfViewer : UserControl
         _rebasingZoom = true;
         try
         {
-            double newZoom = Math.Clamp(_zoom * factor, MinZoom, MaxZoom);
+            var viewport = Viewport;
+            if (_pendingPinch is null)
+            {
+                _pendingPinch = ViewerGeometry.PinchAnchor(_layout, viewport, factor);
+                _zoom = Math.Clamp(_zoom * factor, MinZoom, MaxZoom);
+                _fitMode = FitMode.None;
+                RebuildLayout();
+            }
 
-            // Mid-gesture the offsets are in ZoomFactor-scaled space, so divide
-            // the factor out to get the content point at the viewport origin in
-            // layout units, then capture it in page space. Anchoring on the
-            // scaled offset directly is what used to make a pinch drift.
-            var anchor = ZoomAnchor.Capture(
-                _layout, Scroller.HorizontalOffset / factor, Scroller.VerticalOffset / factor, 0, 0);
-
-            _zoom = newZoom;
-            _fitMode = FitMode.None;
-            RebuildLayout();
-            // Resetting ZoomFactor to 1 in the same call is what re-enables the
-            // tile pipeline — UpdateDesiredTiles refuses to run while it's off 1.
-            ScrollToAnchor(anchor, new Point(0, 0), zoomFactor: 1f);
+            var centre = new Point(viewport.Width / 2, viewport.Height / 2);
+            if (factor != 1f)
+            {
+                ScrollToAnchor(_pendingPinch.Value, centre, zoomFactor: 1f);
+            }
+            if (Scroller.ZoomFactor != 1f)
+            {
+                // A later ViewChanged or tile update can retry this same reset.
+                return;
+            }
+            _pendingPinch = null;
+            UpdatePinchLimits();
         }
         finally
         {
@@ -920,7 +977,7 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
         var (first, last) = _layout.PagesInVerticalRange(
-            Scroller.VerticalOffset, Scroller.VerticalOffset + Scroller.ViewportHeight);
+            Scroller.VerticalOffset, Scroller.VerticalOffset + ViewportH);
         for (int i = first; i <= last; i++)
         {
             EnsureLinks(i);
@@ -935,7 +992,7 @@ public sealed partial class PdfViewer : UserControl
         {
             return;
         }
-        int page = _layout.PageAt(Scroller.VerticalOffset + Scroller.ViewportHeight * 0.4);
+        int page = _layout.PageAt(Scroller.VerticalOffset + ViewportH * 0.4);
         if (page != _currentPage)
         {
             _currentPage = page;
@@ -990,7 +1047,7 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
 
-        DebugLog($"WHEEL delta={point.Properties.MouseWheelDelta} pos=({point.Position.X:0},{point.Position.Y:0}) zoom={_zoom:0.###}");
+        if (DebugLogEnabled) DebugLog($"WHEEL delta={point.Properties.MouseWheelDelta} pos=({point.Position.X:0},{point.Position.Y:0}) zoom={_zoom:0.###}");
 
         // One notch is 120. Multiplicative so each step feels the same at any
         // zoom level, and fractional deltas (precision touchpads) scale down.
@@ -2261,17 +2318,6 @@ public sealed partial class PdfViewer : UserControl
         return new PageRotationTransform(_rotation, size.Width, size.Height);
     }
 
-    public void ClearSelection()
-    {
-        if (HasSelection)
-        {
-            _selection = null;
-            _selectionPage = -1;
-            _selectionAnchorChar = -1;
-            Canvas.Invalidate();
-        }
-    }
-
     // ---------------------------------------------------------------- search
 
     /// <summary>Shows all hits as highlights (grouped by page). Does not scroll.</summary>
@@ -2301,7 +2347,7 @@ public sealed partial class PdfViewer : UserControl
             var drawn = RotationFor(hit.PageIndex).ToDrawn(hit.Rects[0]);
             double hitTop = pageRect.Y + drawn.Y * _zoom;
             // Center the hit in the viewport where possible.
-            double target = Math.Max(0, hitTop - Scroller.ViewportHeight / 2);
+            double target = Math.Max(0, hitTop - ViewportH / 2);
             Scroller.ChangeView(null, target, null, disableAnimation: true);
         }
         Canvas.Invalidate();
@@ -2369,8 +2415,31 @@ public sealed partial class PdfViewer : UserControl
         }
         catch
         {
-            // Best-effort; also covers cancellation when the document swaps.
+            if (_document == document) _linksRequested.Remove(pageIndex);
         }
+    }
+
+    internal async Task SelectCurrentPageTextAsync()
+    {
+        if (_document is not { } document || _currentPage >= document.PageCount) return;
+        int page = _currentPage;
+        if (!_pageTexts.TryGetValue(page, out var text))
+        {
+            try
+            {
+                text = await _scheduler.RunAsync(PdfWorkPriority.Interactive, () => document.GetPageText(page));
+            }
+            catch (OperationCanceledException) { return; }
+            if (_document != document || _currentPage != page || _schedulerStopped) return;
+        }
+        ClearSelectionState();
+        if (text.Count > 0)
+        {
+            _selectionPage = page;
+            _selectionAnchorChar = 0;
+            _selection = text.GetSelection(0, text.Count - 1);
+        }
+        Canvas.Invalidate();
     }
 
     private async void EnsurePageText(int pageIndex)
@@ -2489,7 +2558,7 @@ public sealed partial class PdfViewer : UserControl
 
         float scale = RenderScale;
         int scaleKey = TileKey.ToScaleKey(scale);
-        DebugLog($"DRAW region=({region.X:0},{region.Y:0},{region.Width:0}x{region.Height:0}) pages={first}-{last} rot={_rotation} scaleKey={scaleKey} tiles={_tiles.Count} previews={_previews.Count}");
+        if (DebugLogEnabled) DebugLog($"DRAW region=({region.X:0},{region.Y:0},{region.Width:0}x{region.Height:0}) pages={first}-{last} rot={_rotation} scaleKey={scaleKey} tiles={_tiles.Count} previews={_previews.Count}");
         double rasterScale = DisplayScale;
         var borderColor = RuneColors.PageBorder(darkSurround);
 
@@ -2507,9 +2576,11 @@ public sealed partial class PdfViewer : UserControl
 
             var (pagePxW, pagePxH) = _document.GetPagePixelSize(i, scale, _rotation);
             var (cols, rows) = TileMath.GridFor(pagePxW, pagePxH);
-            for (int row = 0; row < rows; row++)
+            var (left, right) = TileMath.VisibleRange((region.X - pageRect.X) * rasterScale, (region.Right - pageRect.X) * rasterScale, cols);
+            var (top, bottom) = TileMath.VisibleRange((region.Y - pageRect.Y) * rasterScale, (region.Bottom - pageRect.Y) * rasterScale, rows);
+            for (int row = top; row < bottom; row++)
             {
-                for (int col = 0; col < cols; col++)
+                for (int col = left; col < right; col++)
                 {
                     var key = new TileKey(i, scaleKey, _rotation, row, col, IsPreview: false);
                     if (_tiles.TryGetValue(key, out var entry))
@@ -2520,7 +2591,7 @@ public sealed partial class PdfViewer : UserControl
                             pageRect.Y + srcY / rasterScale,
                             w / rasterScale,
                             h / rasterScale);
-                        DebugLog($"  HIT {key.PageIndex}/{key.Row},{key.Col} bmp={entry.Bitmap.SizeInPixels.Width}x{entry.Bitmap.SizeInPixels.Height} dest=({dest.X:0},{dest.Y:0},{dest.Width:0}x{dest.Height:0}) night={_nightMode}");
+                        if (DebugLogEnabled) DebugLog($"  HIT {key.PageIndex}/{key.Row},{key.Col} bmp={entry.Bitmap.SizeInPixels.Width}x{entry.Bitmap.SizeInPixels.Height} dest=({dest.X:0},{dest.Y:0},{dest.Width:0}x{dest.Height:0}) night={_nightMode}");
                         DrawPageImage(session, entry.Bitmap, dest);
                         TouchTile(key);
                     }
@@ -2664,14 +2735,14 @@ public sealed partial class PdfViewer : UserControl
         // measured yet, so it is still 0x0 when Rotate() rebuilds the list, and
         // the page (and its thumbnails) stay white until the window is resized.
         // Retry on the coalescing timer instead, by which point layout has run.
-        if (Scroller.ViewportWidth <= 0 || Scroller.ViewportHeight <= 0)
+        if (ViewportW <= 0 || ViewportH <= 0)
         {
             RequestDesiredUpdate();
             return;
         }
 
         float zoomFactor = Scroller.ZoomFactor;
-        if (Math.Abs(zoomFactor - 1f) > 0.001f)
+        if (_pendingPinch is not null || zoomFactor != 1f)
         {
             // Mid-pinch the offsets are in scaled space, so a want-list built
             // now would be wrong — but never just give up. A pinch whose final
@@ -2680,24 +2751,14 @@ public sealed partial class PdfViewer : UserControl
             // crisp tile was ever requested again: the page stayed blurry
             // forever. If we're not actively being manipulated, fold the factor
             // in ourselves and carry on.
-            if (!_rebasingZoom && !_manipulating && !_healingZoom)
+            if (!_rebasingZoom && !_manipulating)
             {
-                // RebaseZoom calls back into this method, so guard the reentry
-                // or a ChangeView that keeps failing would spin forever.
-                _healingZoom = true;
-                try
-                {
-                    RebaseZoom(zoomFactor);
-                }
-                finally
-                {
-                    _healingZoom = false;
-                }
+                RebaseZoom(zoomFactor);
             }
             return;
         }
 
-        var viewport = new DipRect(Scroller.HorizontalOffset, Scroller.VerticalOffset, Scroller.ViewportWidth, Scroller.ViewportHeight);
+        var viewport = Viewport;
         var extended = new DipRect(viewport.X, viewport.Y - viewport.Height * 0.5, viewport.Width, viewport.Height * 2);
 
         float scale = RenderScale;
@@ -2705,6 +2766,8 @@ public sealed partial class PdfViewer : UserControl
         var visible = new List<TileRequest>();
         var previews = new List<TileRequest>();
         var prefetch = new List<TileRequest>();
+        long desiredBytes = 0;
+        double rasterScale = DisplayScale;
 
         var (first, last) = _layout.PagesInVerticalRange(extended.Y, extended.Bottom);
         for (int i = first; i <= last && last >= first; i++)
@@ -2712,25 +2775,29 @@ public sealed partial class PdfViewer : UserControl
             var pageRect = _layout.GetPageRect(i);
             var (pagePxW, pagePxH) = _document.GetPagePixelSize(i, scale, _rotation);
             var (cols, rows) = TileMath.GridFor(pagePxW, pagePxH);
+            var (left, right) = TileMath.VisibleRange((extended.X - pageRect.X) * rasterScale, (extended.Right - pageRect.X) * rasterScale, cols);
+            var (top, bottom) = TileMath.VisibleRange((extended.Y - pageRect.Y) * rasterScale, (extended.Bottom - pageRect.Y) * rasterScale, rows);
 
-            for (int row = 0; row < rows; row++)
+            for (int row = top; row < bottom; row++)
             {
-                for (int col = 0; col < cols; col++)
+                for (int col = left; col < right; col++)
                 {
                     var (srcX, srcY, w, h) = TileMath.TileWindow(pagePxW, pagePxH, row, col);
                     var tileRect = new DipRect(
-                        pageRect.X + srcX / DisplayScale,
-                        pageRect.Y + srcY / DisplayScale,
-                        w / DisplayScale,
-                        h / DisplayScale);
+                        pageRect.X + srcX / rasterScale,
+                        pageRect.Y + srcY / rasterScale,
+                        w / rasterScale,
+                        h / rasterScale);
                     if (!tileRect.Intersects(extended))
                     {
                         continue;
                     }
 
                     var key = new TileKey(i, scaleKey, _rotation, row, col, IsPreview: false);
+                    desiredBytes += (long)w * h * 4;
                     if (_tiles.ContainsKey(key) && !_staleTiles.Contains(key))
                     {
+                        TouchTile(key);
                         continue;
                     }
 
@@ -2741,7 +2808,8 @@ public sealed partial class PdfViewer : UserControl
 
             var previewSize = _pageSizes[i];
             float previewPageWidthPt = _rotation % 2 == 0 ? previewSize.Width : previewSize.Height;
-            float wantedPreviewScale = PreviewWidthFor(scale) / previewPageWidthPt;
+            float previewHeight = _rotation % 2 == 0 ? previewSize.Height : previewSize.Width;
+            float wantedPreviewScale = TileMath.PreviewScale(previewPageWidthPt, previewHeight, PreviewWidthFor(scale), 1024);
             int wantedPreviewKey = TileKey.ToScaleKey(wantedPreviewScale);
 
             // Re-request when the preview is missing, stale, or was rendered
@@ -2759,20 +2827,24 @@ public sealed partial class PdfViewer : UserControl
             }
         }
 
+        _tileBudget = Math.Clamp(desiredBytes + 16L * 1024 * 1024, MinTileBytes, 256L * 1024 * 1024);
+        TrimTiles();
         visible.AddRange(previews);
         visible.AddRange(prefetch);
-        DebugLog($"WANT rot={_rotation} zoom={_zoom:0.###} scale={scale:0.###} n={visible.Count} vp=({viewport.X:0},{viewport.Y:0},{viewport.Width:0},{viewport.Height:0}) zf={Scroller.ZoomFactor:0.###}");
+        if (DebugLogEnabled) DebugLog($"WANT rot={_rotation} zoom={_zoom:0.###} scale={scale:0.###} n={visible.Count} vp=({viewport.X:0},{viewport.Y:0},{viewport.Width:0},{viewport.Height:0}) zf={Scroller.ZoomFactor:0.###}");
         _scheduler.SetDesired(visible);
     }
 
     /// <summary>Called on the render thread; hop to the UI thread to touch caches.</summary>
     private void OnTileRendered(TileRequest request, PageBitmap bitmap)
     {
+        int generation = _surfaceGeneration;
         bool queued = _dispatcher.TryEnqueue(() =>
         {
             try
             {
-                HandleRenderedTile(request, bitmap);
+                if (!_schedulerStopped && generation == _surfaceGeneration)
+                    HandleRenderedTile(request, bitmap);
             }
             finally
             {
@@ -2793,7 +2865,7 @@ public sealed partial class PdfViewer : UserControl
         // are actually on screen.
         if (_document is null || _layout is null || request.Key.Rotation != _rotation)
         {
-            DebugLog($"DROP rot-mismatch key={request.Key} cur_rot={_rotation}");
+            if (DebugLogEnabled) DebugLog($"DROP rot-mismatch key={request.Key} cur_rot={_rotation}");
             ForgetStale(request.Key);
             return;
         }
@@ -2801,7 +2873,7 @@ public sealed partial class PdfViewer : UserControl
         // A zoom change while this tile was in flight makes it useless.
         if (!request.Key.IsPreview && request.Key.ScaleKey != TileKey.ToScaleKey(RenderScale))
         {
-            DebugLog($"DROP scale-mismatch key={request.Key} cur={TileKey.ToScaleKey(RenderScale)}");
+            if (DebugLogEnabled) DebugLog($"DROP scale-mismatch key={request.Key} cur={TileKey.ToScaleKey(RenderScale)}");
             ForgetStale(request.Key);
             return;
         }
@@ -2853,7 +2925,16 @@ public sealed partial class PdfViewer : UserControl
                 pageRect.Y + request.SrcY / rs,
                 request.WidthPx / rs,
                 request.HeightPx / rs);
-        Canvas.Invalidate(dirty);
+        try
+        {
+            Canvas.Invalidate(dirty);
+        }
+        catch (ArgumentException)
+        {
+            // Win2D may still have the previous surface size during a tab
+            // switch or layout change. Let it choose the valid redraw area.
+            Canvas.Invalidate();
+        }
     }
 
     /// <summary>Drops a stale mark for a tile whose re-render will never land.</summary>
@@ -2883,7 +2964,12 @@ public sealed partial class PdfViewer : UserControl
         _tiles[key] = (bitmap, node);
         _tileBytes += (long)bitmap.SizeInPixels.Width * bitmap.SizeInPixels.Height * 4;
 
-        while (_tileBytes > TileCacheBudgetBytes && _tileLru.Last is { } oldest)
+        TrimTiles();
+    }
+
+    private void TrimTiles()
+    {
+        while (_tileBytes > _tileBudget && _tileLru.Last is { } oldest)
         {
             var (evicted, evictedNode) = _tiles[oldest.Value];
             _tileBytes -= (long)evicted.SizeInPixels.Width * evicted.SizeInPixels.Height * 4;
@@ -2899,7 +2985,7 @@ public sealed partial class PdfViewer : UserControl
         if (_tiles.TryGetValue(key, out var entry))
         {
             _tileLru.Remove(entry.Node);
-            _tiles[key] = (entry.Bitmap, _tileLru.AddFirst(key));
+            _tileLru.AddFirst(entry.Node);
         }
     }
 

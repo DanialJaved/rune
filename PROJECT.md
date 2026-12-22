@@ -1,5 +1,9 @@
 # Rune — Project Reference
 
+> **Current release policy** — [Road to 1.0](docs/road-to-1.0.md) supersedes
+> historical release and branch notes below. The next Store release is 1.0.
+> Keep 0.8.0 for development. Do not tag or submit an intermediate release.
+
 > A single-file brain-dump so a fresh session (human or AI) can understand
 > and continue this project without re-deriving context. Last updated for
 > **v0.8.0** (2026-08-18): the Store build finally ships a .NET runtime, text
@@ -143,7 +147,7 @@ src/
       SignaturePad.xaml(.cs)  The Add-a-signature dialog: draw, type or import
       SignatureFonts.cs       Which of Windows' handwriting faces this PC actually has
       NoticeHost.xaml(.cs)    The app's ONLY message surface (floating card, v0.5.0)
-      PresentationView.xaml(.cs) F5 fullscreen one-page-at-a-time overlay (tiled)
+      PresentationView.xaml(.cs) Ctrl+L fullscreen one-page-at-a-time overlay (tiled)
       CommandPalette.xaml(.cs) Ctrl+K fuzzy command palette
       BookmarkItem.cs, AnnotationEdit.cs, AnnotationTool.cs, ThumbnailItem.cs,
       OutlineNode.cs, RecentCard.cs
@@ -276,8 +280,9 @@ WinUI shell (tabs in title bar, slim header + hamburger, floating zoom pill)
   Cleared on save-in-place + close. Dynamic menu labels.
 - **User bookmarks** (Ctrl+B): named, per-document, persisted; sidebar pane
   with rename/delete/jump.
-- **Presentation mode** (F5): fullscreen one-page-at-a-time, arrows/Space/click
-  to advance, Esc/F5 to exit; lands the reader on the last shown page.
+- **Presentation mode** (Ctrl+L): fullscreen one-page-at-a-time, arrows/Space/click
+  to advance, Esc/Ctrl+L to exit. Windows receives a keep-awake request during the show.
+  F11 toggles full screen with the normal reader controls.
 - **Keyboard shortcuts overlay** (F1 / Ctrl+?): GNOME-style two-column window,
   driven by `ShortcutCatalog` (single source of truth).
 - **Night mode** (Ctrl+I): GPU `InvertEffect`, one cached effect per viewer
@@ -302,7 +307,7 @@ WinUI shell (tabs in title bar, slim header + hamburger, floating zoom pill)
   with a live semi-transparent preview under the cursor, wheel-sizing before
   placement, and drag-to-move **or aspect-locked corner-handle resize** after.
   Saved signatures are reusable and stay on the device.
-- **Text on a page** (`Ctrl+T`, v0.7.0): click anywhere, blank or not, and type.
+- **Text on a page** (Text tool, v0.7.0): click anywhere, blank or not, and type.
   A floating bar offers font, size, bold, italic, **underline** and **alignment**
   plus colour, applied live. Stored as **real text objects** inside a stamp
   annotation, not a raster, so it is crisp at any zoom and becomes ordinary
@@ -396,16 +401,21 @@ WinUI shell (tabs in title bar, slim header + hamburger, floating zoom pill)
 |---|---|
 | Open / close tab | `Ctrl+O` / `Ctrl+W` |
 | Scroll / page up-down | `↑ ↓` / `PgUp PgDn`, `Space` `Shift+Space` |
-| Previous / next page | `← / →` (vim: `p` / `n`) |
-| First / last page | `Home` / `End` (vim: `gg` / `G`) |
+| Previous / next page | `← / →`, `Ctrl+PgUp / PgDn` (vim: `p` / `n`) |
+| Back / forward ten pages | `Shift+PgUp / PgDn` |
+| First / last page | `Home` / `End`, `Ctrl+Home / End` (vim: `gg` / `G`) |
 | Back / forward | `Alt+←` / `Alt+→` |
 | Find / next / prev | `Ctrl+F` / `F3` / `Shift+F3` |
 | Command palette / shortcuts | `Ctrl+K` / `F1` (or `Ctrl+?`) |
 | Zoom in/out/100%/fit page/fit width | `Ctrl++` / `Ctrl+-` / `Ctrl+1` / `Ctrl+0` / `Ctrl+2` |
 | Night / sidebar | `Ctrl+I` / `F9` |
 | Rotate right / left | `Ctrl+R` / `Ctrl+Shift+R` |
-| Presentation / bookmark | `F5` / `Ctrl+B` |
-| Highlight / pen / text | `Ctrl+H` / `Ctrl+E` / `Ctrl+T` |
+| Full screen / presentation / exit | `F11` / `Ctrl+L` / `Esc` |
+| Open in a tab / reopen closed tab | `Ctrl+T` / `Ctrl+Shift+T` |
+| Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Go to page | `Ctrl+G` or `Ctrl+Shift+N` |
+| Select current page text / bookmark | `Ctrl+A` / `Ctrl+B` |
+| Highlight / pen | `Ctrl+H` / `Ctrl+E` |
 | Save / save as | `Ctrl+S` / `Ctrl+Shift+S` |
 | Pen, highlighter, note, text, picture, sign, eraser | annotation toolbar (only the pen and text have chords) |
 | Size a picture before dropping it | `Ctrl`+wheel (the plain wheel scrolls) |
@@ -633,12 +643,11 @@ session scratchpad (`shot.ps1` / `drive-rune.ps1`).
   zooming in silently lands short. Call `Scroller.UpdateLayout()` in between
   (see `ScrollToAnchor`). Same class as the stale-`ViewportWidth` note above.
   `ChangeView` also returns `bool` and does nothing when it returns false.
-- **Zoom must anchor in PAGE space, never document space.** `PageLayout` is
-  affine, not a pure scale: `Margin` and `PageGap` are constant DIPs and pages
-  are centred. Scaling a scroll offset by the zoom ratio therefore mis-scales
-  those constants, and since the gap is added once per page the error grows
-  with page index — barely visible on page 1, tens of DIPs by page 40. Use
-  `ZoomAnchor.Capture`/`Restore`; `ZoomAnchorTests` pins the behaviour.
+- **Anchor zoom in page space.** Margins and page gaps scale with the document
+  so the native pinch preview and final layout agree. Centring a narrow or
+  short document adds whitespace that depends on the viewport. Use
+  `ZoomAnchor.Capture` and `Restore` to account for that shift. For pinch,
+  convert the preview centre and offsets back to layout units before capture.
 - **Handle Ctrl+wheel on the Canvas, not the ScrollViewer.** Attaching to the
   ScrollViewer needs `handledEventsToo: true`, which means the ScrollViewer has
   *already* applied its own Ctrl+wheel zoom — so the real zoom stepped and its
@@ -1477,7 +1486,7 @@ thread's *lifetime* before suspecting the render.
      posture. Tapping the field does focus it, which was verified.
   2. **Pen palm rejection**, which needs a digitizer to rest a hand on.
 
-### Still to do before submitting
+### Historical submission notes (superseded by the 1.0 plan)
 
 Neither of these can be done from the repo; both are the user's.
 
@@ -1488,14 +1497,7 @@ Neither of these can be done from the repo; both are the user's.
    fix", policy 10.2.4.1) requires that disclosure in the first two lines. The
    corrected copy is in `docs/store-listing.md`; it may never have been pasted
    in. This is a Partner Center UI check.
-2. **Publish, once the user says so.** PR #13 has to merge first. What is left
-   after that: rebuild **both** artifacts for 0.8.0 (§8), since the Store bundle
-   on disk predates the touch commit and there is no portable zip at all; run
-   `tools/check-package.ps1` on the bundle; tag **v0.8.0**; `gh release create`;
-   then the bundle and the screenshots to Partner Center. **GitHub Releases is
-   still at v0.4.0** while the Store shipped 0.5.0: 0.4.1, 0.5.0, 0.5.1, 0.6.0
-   and 0.7.0 were never tagged, so the notes have to say plainly that the
-   intervening versions went out through the Store or not at all.
+2. The old 0.8 release proposal is retired. Follow the [1.0 release gates](docs/road-to-1.0.md).
 
 `docs/store-listing.md` carries the v0.7.0 bullets (typing on a page, placing a
 picture, and picking either back up to move or resize it) on top of the v0.6.0

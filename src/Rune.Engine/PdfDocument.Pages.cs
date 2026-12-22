@@ -124,6 +124,29 @@ public sealed partial class PdfDocument
         return stream.ToArray();
     }
 
+    /// <summary>Make a one-page PDF for the existing insert and undo pipeline.</summary>
+    public byte[] BlankPageLike(int pageIndex)
+    {
+        lock (PdfiumLibrary.Lock)
+        {
+            ObjectDisposedException.ThrowIf(_handle == IntPtr.Zero, this);
+            var (width, height) = GetPageSize(pageIndex);
+            IntPtr doc = PdfiumNative.CreateNewDocument();
+            if (doc == IntPtr.Zero) throw new PdfiumException("Could not create a document.", 1);
+            try
+            {
+                IntPtr page = PdfiumNative.NewPage(doc, 0, width, height);
+                if (page == IntPtr.Zero) throw new PdfiumException("Could not create a blank page.", 1);
+                PdfiumNative.ClosePage(page);
+                using var output = new MemoryStream();
+                if (!PdfiumNative.SaveCopy(doc, output))
+                    throw new PdfiumException("Could not save the blank page.", 1);
+                return output.ToArray();
+            }
+            finally { PdfiumNative.CloseDocument(doc); }
+        }
+    }
+
     /// <summary>Inserts all pages of a serialized PDF at <paramref name="destIndex"/>. Returns the count inserted.</summary>
     public int InsertPages(byte[] pdfBytes, int destIndex)
     {

@@ -12,16 +12,8 @@ public readonly record struct PageAnchor(int PageIndex, double LocalX, double Lo
 /// <summary>
 /// Keeps a chosen point stationary on screen across a zoom change.
 ///
-/// The naive approach — scale the scroll offset by the zoom ratio — is wrong,
-/// because <see cref="PageLayout"/> is affine rather than a pure scale:
-/// <see cref="PageLayout.Margin"/> and <see cref="PageLayout.PageGap"/> are
-/// constant DIPs that do not grow with zoom, pages are centred horizontally
-/// inside the viewport width, and a document shorter than the viewport is
-/// centred vertically too. Multiplying a document coordinate by the zoom ratio
-/// therefore mis-scales all of those constants, and because the gap is added
-/// once per page the error accumulates with page index — zoom drifts a little
-/// on page 1 and badly on page 400.
-///
+/// A narrow or short document is centred within the viewport. This extra
+/// whitespace does not scale with zoom, even though page gaps and margins do.
 /// Capturing the anchor in page space sidesteps the whole problem: the page
 /// rectangle is looked up fresh from the new layout, so margins, gaps and
 /// centring are whatever that layout says they are.

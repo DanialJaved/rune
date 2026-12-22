@@ -25,6 +25,8 @@ public sealed partial class MainWindow : Window
     private readonly AppStateStore _store = new(StateDirOverride);
     private readonly AppState _state;
     private readonly Dictionary<DocumentView, RecentFile?> _pendingRestore = [];
+    private readonly List<string> _closedTabs = [];
+    private bool _readingFullScreen;
 
     private PdfViewer? _activeViewer;
     private bool _suppressPageBox;
@@ -59,6 +61,7 @@ public sealed partial class MainWindow : Window
         ((FrameworkElement)Content).ActualThemeChanged += (s, _) => ApplyThemeToChrome(s.ActualTheme);
 
         RegisterAccelerators();
+        PageBox.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(PageBox_KeyDown), handledEventsToo: true);
         ((UIElement)Content).KeyDown += Content_KeyDown;
         // Tunneling handler: navigation keys must reach the document even when
         // focus sits on the tab strip or a toolbar button (those controls eat
@@ -72,11 +75,14 @@ public sealed partial class MainWindow : Window
         Tabs.AddHandler(UIElement.PointerPressedEvent,
             new PointerEventHandler(Tabs_PointerPressed), handledEventsToo: true);
 
-        PopulateRecents();
-
         Activated += MainWindow_FirstActivated;
         Closed += MainWindow_Closed;
         AppWindow.Closing += AppWindow_Closing;
+        VisibilityChanged += (_, _) => UpdateReadingPower();
+        AppWindow.Changed += (_, e) =>
+        {
+            if (e.DidPresenterChange || e.DidVisibilityChange || e.DidSizeChange) UpdateReadingPower();
+        };
     }
 
     private bool _closeApproved;
@@ -85,12 +91,13 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            if (_closeApproved || AllDocumentViews().All(v => !v.IsDirty))
+            if (_closeApproved || AllDocumentViews().All(v => !v.IsDirty && !v.Viewer.HasPendingText))
             {
                 return;
             }
 
             args.Cancel = true; // must be set before any await
+            await Task.WhenAll(AllDocumentViews().Select(v => v.Viewer.CommitTextAsync()));
             if (await EnsureSafeToCloseAsync())
             {
                 _closeApproved = true;
@@ -209,6 +216,9 @@ public sealed partial class MainWindow : Window
         try
         {
             await RestoreSessionAsync();
+#if RUNE_BENCHMARK
+            if (StateDirOverride is not null) await BenchmarkAsync(StateDirOverride);
+#endif
         }
         catch (Exception ex)
         {
@@ -250,6 +260,8 @@ public sealed partial class MainWindow : Window
 
     private void MainWindow_Closed(object sender, WindowEventArgs e)
     {
+        _closed = true;
+        _presentationPower.Dispose();
         // Persist each open document's position, then the session itself.
         var openPaths = new List<string>();
         foreach (var obj in Tabs.TabItems)
@@ -334,7 +346,6 @@ public sealed partial class MainWindow : Window
                 UpdateUndoMenu();
             }
         };
-        view.Loaded2 += (_, _) => { if (view == CurrentView) { UpdateToolbarForActive(); } };
 
         // Tabs are strip-only (they live in the title bar); the view itself
         // is swapped into DocHost on selection. Tag carries the association.
@@ -360,6 +371,8 @@ public sealed partial class MainWindow : Window
                 string.Equals(v.FilePath, path, StringComparison.OrdinalIgnoreCase))
             {
                 Tabs.SelectedItem = tabItem;
+                _showHome = false;
+                UpdateStartPageVisibility();
                 return;
             }
         }
@@ -401,6 +414,7 @@ public sealed partial class MainWindow : Window
         if (view == CurrentView)
         {
             UpdateToolbarForActive();
+            UpdateReadingPower();
         }
     }
 
@@ -440,6 +454,8 @@ public sealed partial class MainWindow : Window
 
     private async Task CloseTabWithPromptAsync(TabViewItem tab)
     {
+        if (tab.Tag is DocumentView openView)
+            await openView.Viewer.CommitTextAsync();
         if (tab.Tag is DocumentView { IsDirty: true } dirtyView)
         {
             var choice = await PromptSaveChangesAsync(dirtyView.DisplayName);
@@ -489,6 +505,9 @@ public sealed partial class MainWindow : Window
         if (tab.Tag is DocumentView view)
         {
             CaptureState(view);
+            _closedTabs.RemoveAll(path => string.Equals(path, view.FilePath, StringComparison.OrdinalIgnoreCase));
+            _closedTabs.Add(view.FilePath);
+            if (_closedTabs.Count > 20) _closedTabs.RemoveAt(0);
             view.Viewer.LinkActivated -= Viewer_LinkActivated;
             view.Viewer.NoteRequested -= Viewer_NoteRequested;
             view.Viewer.FormAppearanceRequested -= Viewer_FormAppearanceRequested;
@@ -557,11 +576,10 @@ public sealed partial class MainWindow : Window
         // (and would show stale page/zoom from a document you aren't looking at).
         Toolbar.Visibility = showDocument ? Visibility.Visible : Visibility.Collapsed;
         ZoomPill.Visibility = showDocument ? Visibility.Visible : Visibility.Collapsed;
-        if (!hasTabs)
-        {
-            Title = "Rune";
-            PopulateRecents();
-        }
+        if (!hasTabs) Title = "Rune";
+        if (!showDocument) PopulateRecents();
+        else RecentThumbs.ItemsSource = null;
+        UpdateReadingPower();
     }
 
     // ---------------------------------------------------------------- active viewer wiring
@@ -635,7 +653,7 @@ public sealed partial class MainWindow : Window
         foreach (var item in new MenuFlyoutItemBase[]
                  {
                      SaveMenuItem, SaveAsMenuItem, PrintMenuItem, ShareMenuItem,
-                     PropertiesMenuItem, PresentMenuItem, BookmarkMenuItem,
+                     PropertiesMenuItem, PresentMenuItem, BookmarkMenuItem, PageMenuItem,
                  })
         {
             item.IsEnabled = ready;
@@ -817,6 +835,37 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- presentation
 
+    private readonly PresentationPower _presentationPower = new();
+    private bool _closed;
+
+    private void UpdateReadingPower()
+    {
+        if (_closed) return;
+        bool reading = _state.Settings.KeepAwakeWhileReading && !_showHome &&
+            CurrentView is { IsDocumentLoaded: true, LoadError: null };
+        if ((Presentation.IsActive || reading) && Visible &&
+            AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter
+                { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized })
+            _presentationPower.Start();
+        else
+            _presentationPower.Dispose();
+    }
+
+    private void FullScreen_Click(object sender, RoutedEventArgs e) => ToggleFullScreen();
+
+    private void ToggleFullScreen()
+    {
+        if (Presentation.IsActive)
+        {
+            ExitPresentation();
+            return;
+        }
+        AppWindow.SetPresenter(_readingFullScreen
+            ? Microsoft.UI.Windowing.AppWindowPresenterKind.Default
+            : Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen);
+        _readingFullScreen = !_readingFullScreen;
+    }
+
     private void TogglePresentation()
     {
         if (Presentation.IsActive)
@@ -832,8 +881,10 @@ public sealed partial class MainWindow : Window
 
         Presentation.ExitRequested -= Presentation_ExitRequested;
         Presentation.ExitRequested += Presentation_ExitRequested;
+        if (!_readingFullScreen)
+            AppWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen);
         Presentation.Show(viewer, _state.Settings.NightMode);
-        AppWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen);
+        UpdateReadingPower();
     }
 
     private void Presentation_ExitRequested(object? sender, EventArgs e) => ExitPresentation();
@@ -846,7 +897,9 @@ public sealed partial class MainWindow : Window
         }
         int page = Presentation.CurrentPage;
         Presentation.Hide();
-        AppWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.Default);
+        UpdateReadingPower();
+        if (!_readingFullScreen)
+            AppWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.Default);
         // Land the reading view on the page the show ended on.
         _activeViewer?.GoToPage(page);
     }
@@ -892,16 +945,15 @@ public sealed partial class MainWindow : Window
     {
         // Opening a URL leaves the app — confirm the destination first, since
         // a PDF link's target isn't visible before clicking.
-        if (!Uri.TryCreate(uri, UriKind.Absolute, out var parsed) ||
-            (parsed.Scheme != "http" && parsed.Scheme != "https"))
+        if (WebLink.Parse(uri) is not { } parsed)
         {
             return;
         }
 
         var dialog = new ContentDialog
         {
-            Title = "Open link?",
-            Content = parsed.ToString(),
+            Title = $"Open {parsed.Authority}?",
+            Content = parsed.AbsoluteUri,
             PrimaryButtonText = "Open in browser",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,
@@ -909,7 +961,15 @@ public sealed partial class MainWindow : Window
         };
         if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
         {
-            await Launcher.LaunchUriAsync(parsed);
+            try
+            {
+                if (await Launcher.LaunchUriAsync(parsed)) return;
+            }
+            catch (Exception)
+            {
+                // A missing handler or system policy can prevent browser launch.
+            }
+            ShowError("Windows could not open this link in a browser.");
         }
     }
 
@@ -1059,9 +1119,12 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task SaveActiveAsync()
+    private Task SaveActiveAsync() => SaveViewAsync(CurrentView);
+
+    private async Task SaveViewAsync(DocumentView? view)
     {
-        if (CurrentView is not { IsDirty: true } view)
+        if (view is not null) await view.Viewer.CommitTextAsync();
+        if (view is not { IsDirty: true })
         {
             return;
         }
@@ -1083,6 +1146,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        await view.Viewer.CommitTextAsync();
         var picked = await FilePickerHost.PickSaveAsync(
             WinRT.Interop.WindowNative.GetWindowHandle(this),
             Path.GetFileNameWithoutExtension(view.FilePath),
@@ -1100,7 +1164,7 @@ public sealed partial class MainWindow : Window
 
         if (string.Equals(file.Path, view.FilePath, StringComparison.OrdinalIgnoreCase))
         {
-            await SaveActiveAsync(); // picked the same file: in-place save
+            await SaveViewAsync(view); // The active tab may have changed while picking.
             return;
         }
 
@@ -1480,11 +1544,13 @@ public sealed partial class MainWindow : Window
         var thumbsCheck = new CheckBox { Content = "Show recent documents as thumbnails on the start page", IsChecked = _state.Settings.ShowRecentThumbnails };
         var vimCheck = new CheckBox { Content = "Keyboard navigation (j/k scroll, gg/G first/last page, n next hit)", IsChecked = _state.Settings.VimKeys };
 
+        var awakeCheck = new CheckBox { Content = "Keep the screen awake while reading", IsChecked = _state.Settings.KeepAwakeWhileReading };
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(new TextBlock { Text = "Theme", Opacity = 0.7 });
         panel.Children.Add(themeBox);
         panel.Children.Add(restoreCheck);
         panel.Children.Add(sidebarCheck);
+        panel.Children.Add(awakeCheck);
         panel.Children.Add(thumbsCheck);
         panel.Children.Add(vimCheck);
         panel.Children.Add(new TextBlock
@@ -1508,11 +1574,14 @@ public sealed partial class MainWindow : Window
             _state.Settings.Theme = themeBox.SelectedItem as string ?? "System";
             _state.Settings.RestoreSession = restoreCheck.IsChecked == true;
             _state.Settings.SidebarOpenByDefault = sidebarCheck.IsChecked == true;
+            _state.Settings.KeepAwakeWhileReading = awakeCheck.IsChecked == true;
+            UpdateReadingPower();
             _state.Settings.ShowRecentThumbnails = thumbsCheck.IsChecked == true;
             _state.Settings.VimKeys = vimCheck.IsChecked == true;
             ApplyTheme(_state.Settings.Theme);
             _store.Save(_state);
-            PopulateRecents(); // reflect the thumbnails toggle immediately
+            if (!_state.Settings.ShowRecentThumbnails) _thumbnails.ForgetAll();
+            if (_showHome || Tabs.TabItems.Count == 0) PopulateRecents();
         }
     }
 
@@ -1634,11 +1703,14 @@ public sealed partial class MainWindow : Window
         var commands = new List<PaletteCommand>
         {
             new("Open file…", "Ctrl+O", () => OpenButton_Click(this, null!)),
+            new("Open in new tab…", "Ctrl+T", () => OpenButton_Click(this, null!)),
+            new("Reopen closed tab", "Ctrl+Shift+T", ReopenClosedTab),
+            new("Toggle full screen", "F11", ToggleFullScreen),
             new("Keyboard shortcuts", "F1", () => _ = ShowShortcutsAsync()),
             new("Settings", "", () => SettingsButton_Click(this, null!)),
         };
 
-        if (_activeViewer is { } viewer && CurrentView is { IsDocumentLoaded: true, LoadError: null })
+        if (!_showHome && _activeViewer is { } viewer && CurrentView is { IsDocumentLoaded: true, LoadError: null } readingView)
         {
             commands.AddRange(
             [
@@ -1646,18 +1718,22 @@ public sealed partial class MainWindow : Window
                 new("Highlight selection", "Ctrl+H", () => viewer.MarkupSelection(MarkupKind.Highlight)),
                 new("Draw (toggle pen)", "Ctrl+E", TogglePenTool),
                 new("Highlighter tool", "", () => SetActiveTool(AnnotationTool.Highlighter)),
-                new("Type on the page", "Ctrl+T", () => SetActiveTool(AnnotationTool.Text)),
+                new("Type on the page", "", () => SetActiveTool(AnnotationTool.Text)),
+                new("Go to page", "Ctrl+G", FocusPageNumber),
+                new("Next tab", "Ctrl+Tab", () => CycleTab(false)),
+                new("Previous tab", "Ctrl+Shift+Tab", () => CycleTab(true)),
                 new("Place a picture…", "", () => _ = PickAndArmImageAsync()),
                 new("Eraser tool", "", () => SetActiveTool(AnnotationTool.Eraser)),
                 new("Save", "Ctrl+S", () => _ = SaveActiveAsync()),
                 new("Save As…", "Ctrl+Shift+S", () => _ = SaveAsActiveAsync()),
+                new("Insert blank page after current page", "", () => _ = readingView.InsertBlankPageAsync(viewer.CurrentPage + 1)),
                 new("Extract selected pages to a new file…", "", () => _ = ExtractSelectedPagesFromPaletteAsync()),
                 new("Print", "Ctrl+P", () => _ = PrintAsync()),
                 new("Share…", "", () => _ = ShareAsync()),
                 new("Document properties", "Ctrl+D", () => _ = ShowPropertiesAsync()),
                 new("Toggle night mode", "Ctrl+I", ToggleNightMode),
                 new("Toggle sidebar", "F9", () => SidebarButton_Click(this, null!)),
-                new("Presentation mode", "F5", TogglePresentation),
+                new("Presentation mode", "Ctrl+L", TogglePresentation),
                 new("Bookmark this page", "Ctrl+B", ToggleBookmark),
                 new("Undo", "Ctrl+Z", () => _ = CurrentView?.UndoAsync()),
                 new("Redo", "Ctrl+Y", () => _ = CurrentView?.RedoAsync()),
@@ -1716,7 +1792,7 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- recents
 
-    private readonly ThumbnailCache _thumbnails = new();
+    private readonly ThumbnailCache _thumbnails = new(StateDirOverride);
 
     /// <summary>How many cards the homepage grid shows (page-1 thumbnails are cached to disk).</summary>
     private const int MaxRecentCards = 18;
@@ -1817,6 +1893,7 @@ public sealed partial class MainWindow : Window
         forget.Click += (_, _) =>
         {
             _state.ForgetRecent(card.Path);
+            _closedTabs.RemoveAll(path => string.Equals(path, card.Path, StringComparison.OrdinalIgnoreCase));
             _thumbnails.Forget(card.Path);
             _store.Save(_state);
             PopulateRecents();
@@ -1826,6 +1903,7 @@ public sealed partial class MainWindow : Window
         forgetAll.Click += (_, _) =>
         {
             _state.ForgetAllRecents();
+            _closedTabs.Clear();
             _thumbnails.ForgetAll();
             _store.Save(_state);
             PopulateRecents();
@@ -1841,9 +1919,53 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- accelerators
 
+    private async void CycleTab(bool previous)
+    {
+        if (_activeViewer is { } viewer) await viewer.CommitTextAsync();
+        int next = ReadingShortcuts.AdjacentTab(Tabs.SelectedIndex, Tabs.TabItems.Count, previous);
+        if (next < 0) return;
+        _showHome = false;
+        Tabs.SelectedIndex = next;
+        UpdateStartPageVisibility();
+    }
+
+    private void ReopenClosedTab()
+    {
+        while (_closedTabs.Count > 0)
+        {
+            string path = _closedTabs[^1];
+            _closedTabs.RemoveAt(_closedTabs.Count - 1);
+            if (AllDocumentViews().Any(v => string.Equals(v.FilePath, path, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            if (File.Exists(path)) OpenOrActivate(path);
+            else ShowError("The closed document is no longer available.");
+            return;
+        }
+    }
+
+    private void PageMenuItem_Click(object sender, RoutedEventArgs e) => FocusPageNumber();
+
+    private void FocusPageNumber()
+    {
+        if (!PageBox.IsEnabled) return;
+        PageBox.Focus(FocusState.Keyboard);
+        if (FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox editor)
+            editor.SelectAll();
+    }
+
+    private void PageBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key is VirtualKey.Enter or VirtualKey.Escape)
+        {
+            e.Handled = true;
+            _activeViewer?.Focus(FocusState.Programmatic);
+        }
+    }
+
     private void RegisterAccelerators()
     {
         AddAccelerator(VirtualKey.Add, VirtualKeyModifiers.Control, () => _activeViewer?.ZoomIn());
+        AddAccelerator((VirtualKey)0xBB, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => _activeViewer?.ZoomIn());
         AddAccelerator((VirtualKey)0xBB, VirtualKeyModifiers.Control, () => _activeViewer?.ZoomIn());
         AddAccelerator(VirtualKey.Subtract, VirtualKeyModifiers.Control, () => _activeViewer?.ZoomOut());
         AddAccelerator((VirtualKey)0xBD, VirtualKeyModifiers.Control, () => _activeViewer?.ZoomOut());
@@ -1852,15 +1974,20 @@ public sealed partial class MainWindow : Window
         AddAccelerator(VirtualKey.Number2, VirtualKeyModifiers.Control, () => SetFitMode(FitMode.FitWidth));
         AddAccelerator(VirtualKey.Left, VirtualKeyModifiers.Menu, () => _activeViewer?.GoBack());
         AddAccelerator(VirtualKey.Right, VirtualKeyModifiers.Menu, () => _activeViewer?.GoForward());
-        AddAccelerator(VirtualKey.W, VirtualKeyModifiers.Control, CloseCurrentTab);
+        AddAccelerator(VirtualKey.W, VirtualKeyModifiers.Control, CloseCurrentTab, requiresDocument: false);
+        AddAccelerator(VirtualKey.F4, VirtualKeyModifiers.Control, CloseCurrentTab, requiresDocument: false);
+        AddAccelerator(VirtualKey.G, VirtualKeyModifiers.Control, FocusPageNumber);
+        AddAccelerator(VirtualKey.N, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, FocusPageNumber);
+        AddAccelerator(VirtualKey.A, VirtualKeyModifiers.Control,
+            () => _ = _activeViewer?.SelectCurrentPageTextAsync(), skipWhenTextInputFocused: true);
         AddAccelerator(VirtualKey.F, VirtualKeyModifiers.Control, ShowFindBar);
         AddAccelerator(VirtualKey.F3, VirtualKeyModifiers.None, () => StepHit(+1));
         AddAccelerator(VirtualKey.F3, VirtualKeyModifiers.Shift, () => StepHit(-1));
         AddAccelerator(VirtualKey.P, VirtualKeyModifiers.Control, () => _ = PrintAsync());
         AddAccelerator(VirtualKey.D, VirtualKeyModifiers.Control, () => _ = ShowPropertiesAsync());
-        AddAccelerator(VirtualKey.H, VirtualKeyModifiers.Control, () => _activeViewer?.MarkupSelection(MarkupKind.Highlight));
-        AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control,
-            () => TextToolButton_Click(this, null!), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.H, VirtualKeyModifiers.Control, () => _activeViewer?.MarkupSelection(MarkupKind.Highlight), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control, () => OpenButton_Click(this, null!), requiresDocument: false);
+        AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, ReopenClosedTab, requiresDocument: false);
         AddAccelerator(VirtualKey.S, VirtualKeyModifiers.Control, () => _ = SaveActiveAsync());
         AddAccelerator(VirtualKey.S, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => _ = SaveAsActiveAsync());
 
@@ -1868,8 +1995,8 @@ public sealed partial class MainWindow : Window
         AddAccelerator(VirtualKey.F9, VirtualKeyModifiers.None, () => SidebarButton_Click(this, null!));
         AddAccelerator(VirtualKey.R, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
             () => _activeViewer?.RotateCounterClockwise());
-        AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control, () => _ = CurrentView?.UndoAsync());
-        AddAccelerator(VirtualKey.Y, VirtualKeyModifiers.Control, () => _ = CurrentView?.RedoAsync());
+        AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control, () => _ = CurrentView?.UndoAsync(), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.Y, VirtualKeyModifiers.Control, () => _ = CurrentView?.RedoAsync(), skipWhenTextInputFocused: true);
 
         AddTextFormattingAccelerators();
 
@@ -1880,7 +2007,7 @@ public sealed partial class MainWindow : Window
         // Ctrl+? — GNOME's other shortcuts-window binding (Shift+/ = ? on US layouts).
         AddAccelerator((VirtualKey)0xBF, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
             () => _ = ShowShortcutsAsync(), requiresDocument: false);
-        AddAccelerator(VirtualKey.F5, VirtualKeyModifiers.None, TogglePresentation);
+        AddAccelerator(VirtualKey.F11, VirtualKeyModifiers.None, ToggleFullScreen, requiresDocument: false);
         // Escape peels off one layer at a time, outermost first.
         AddAccelerator(VirtualKey.Escape, VirtualKeyModifiers.None, () =>
         {
@@ -1895,6 +2022,14 @@ public sealed partial class MainWindow : Window
             else if (IsToolOptionsOpen)
             {
                 HideToolOptions(); // close the panel but keep the tool armed
+            }
+            else if (_activeViewer?.IsEditingText == true)
+            {
+                _ = _activeViewer.CommitTextAsync();
+            }
+            else if (_activeViewer?.IsFormFieldFocused == true)
+            {
+                _activeViewer.KillFormFocus();
             }
             else if (FindBar.Visibility == Visibility.Visible)
             {
@@ -1912,6 +2047,10 @@ public sealed partial class MainWindow : Window
             {
                 _activeViewer?.ClearPendingStamp();
                 SetActiveTool(AnnotationTool.None); // finally, put the tool away
+            }
+            else if (_readingFullScreen)
+            {
+                ToggleFullScreen();
             }
         }, requiresDocument: false);
 
@@ -1955,35 +2094,29 @@ public sealed partial class MainWindow : Window
         bool requiresDocument = true, bool skipWhenTextInputFocused = false,
         Action? textBoxAction = null, Action? formFieldAction = null)
     {
-        // A chord that means something to a caret must never fall through to the
-        // document when a caret has it — including the find box's, which owns no
-        // formatting but must not lose the keystroke either.
-        bool caretAware = skipWhenTextInputFocused || textBoxAction is not null || formFieldAction is not null;
-
         var accelerator = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
         accelerator.Invoked += (_, args) =>
         {
-            if (textBoxAction is not null && _activeViewer?.IsEditingText == true)
+            if (DialogHost.IsOpen || (Palette.IsOpen && key != VirtualKey.Escape)) return;
+            if (Presentation.IsActive)
             {
-                textBoxAction();
+                if (key is VirtualKey.Escape or VirtualKey.F11 or VirtualKey.L) ExitPresentation();
                 args.Handled = true;
                 return;
             }
-            if (formFieldAction is not null && _activeViewer?.IsFormFieldFocused == true)
+            if (requiresDocument && (_showHome || _activeViewer is null)) return;
+            if (key is VirtualKey.A or VirtualKey.Delete && CurrentView?.IsThumbListFocused() == true)
+                return; // the ListView owns selection and page deletion
+            switch (ReadingShortcuts.Route(_activeViewer?.IsEditingText == true,
+                _activeViewer?.IsFormFieldFocused == true, IsTextInputFocused(),
+                textBoxAction is not null, formFieldAction is not null, skipWhenTextInputFocused))
             {
-                formFieldAction();
-                args.Handled = true;
-                return;
+                case ReadingShortcuts.Target.TextBox: textBoxAction!(); break;
+                case ReadingShortcuts.Target.Form: formFieldAction!(); break;
+                case ReadingShortcuts.Target.Document when action is not null: action(); break;
+                default: return;
             }
-            if (caretAware && IsTextInputFocused())
-            {
-                return; // leave args.Handled false so the text box gets the key
-            }
-            if (action is not null && (!requiresDocument || _activeViewer is not null))
-            {
-                action();
-                args.Handled = true;
-            }
+            args.Handled = true;
         };
         ((UIElement)Content).KeyboardAccelerators.Add(accelerator);
     }
@@ -2006,7 +2139,7 @@ public sealed partial class MainWindow : Window
 
     private void Content_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Handled || _activeViewer is null || Palette.IsOpen || IsTextInputFocused())
+        if (e.Handled || _activeViewer is null || _showHome || Presentation.IsActive || Palette.IsOpen || IsTextInputFocused())
         {
             return;
         }
@@ -2093,8 +2226,16 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // Presentation mode owns the keyboard while active (Esc/F5 exit via
-        // their accelerators).
+        if (DialogHost.IsOpen || Palette.IsOpen) return;
+        // Intercept before TabView or a focused PDF field processes Tab.
+        if (e.Key == VirtualKey.Tab && IsKeyDown(VirtualKey.Control) && !IsKeyDown(VirtualKey.Menu))
+        {
+            if (!Presentation.IsActive) CycleTab(IsKeyDown(VirtualKey.Shift));
+            e.Handled = true;
+            return;
+        }
+
+        // Presentation owns navigation. Esc and Ctrl+L exit via accelerators.
         if (Presentation.IsActive)
         {
             switch (e.Key)
@@ -2116,14 +2257,11 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (_activeViewer is null || Palette.IsOpen || IsTextInputFocused())
+        if (_activeViewer is null || _showHome || IsTextInputFocused())
         {
             return;
         }
-        if (IsKeyDown(VirtualKey.Control) || IsKeyDown(VirtualKey.Menu))
-        {
-            return;
-        }
+        if (IsKeyDown(VirtualKey.Menu)) return;
         // Sidebar thumbnails/outline/bookmarks keep their own arrow navigation.
         if (FocusManager.GetFocusedElement(Content.XamlRoot)
             is Microsoft.UI.Xaml.Controls.Primitives.SelectorItem or TreeViewItem)
@@ -2131,6 +2269,17 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        bool ctrl = IsKeyDown(VirtualKey.Control);
+        bool shift = IsKeyDown(VirtualKey.Shift);
+        if (ctrl && shift) return;
+        if ((ctrl || shift) && e.Key is VirtualKey.PageUp or VirtualKey.PageDown)
+        {
+            int delta = (e.Key == VirtualKey.PageUp ? -1 : 1) * (shift ? 10 : 1);
+            _activeViewer.GoToPage(_activeViewer.CurrentPage + delta, recordHistory: shift);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key is not (VirtualKey.Home or VirtualKey.End)) return;
         switch (e.Key)
         {
             case VirtualKey.Up:
@@ -2170,9 +2319,14 @@ public sealed partial class MainWindow : Window
 
     private void CloseCurrentTab()
     {
+        if (_showHome)
+        {
+            HomeButton_Click(this, null!);
+            return;
+        }
         if (Tabs.SelectedItem is TabViewItem tab)
         {
-            CloseTab(tab);
+            _ = CloseTabWithPromptAsync(tab);
         }
     }
 

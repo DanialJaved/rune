@@ -58,6 +58,8 @@ public sealed class AppSettings
     /// <summary>Open the sidebar (thumbnails/chapters/bookmarks) when a document loads.</summary>
     public bool SidebarOpenByDefault { get; set; } = true;
 
+    public bool KeepAwakeWhileReading { get; set; }
+
     /// <summary>Ink pen color as #RRGGBB (default red).</summary>
     /// <remarks>
     /// Superseded by <see cref="Pen"/>. Kept so an existing state.json still

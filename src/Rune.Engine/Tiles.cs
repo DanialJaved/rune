@@ -37,8 +37,18 @@ public static class TileMath
         {
             return (1, 1);
         }
-        return ((pageWidthPx + TileSizePx - 1) / TileSizePx,
-                (pageHeightPx + TileSizePx - 1) / TileSizePx);
+        return (1 + (pageWidthPx - 1) / TileSizePx,
+                1 + (pageHeightPx - 1) / TileSizePx);
+    }
+
+    // Half-open interval. A very large page must cost only the visible rows/columns.
+    public static (int Start, int End) VisibleRange(double startPx, double endPx, int count)
+        => ((int)Math.Clamp(Math.Floor(startPx / TileSizePx), 0, count),
+            (int)Math.Clamp(Math.Ceiling(endPx / TileSizePx), 0, count));
+
+    public static float PreviewScale(float width, float height, float targetWidth, float maxHeight)
+    {
+        return Math.Min(targetWidth / Math.Max(1f, width), maxHeight / Math.Max(1f, height));
     }
 
     /// <summary>Pixel window of a tile within its page.</summary>

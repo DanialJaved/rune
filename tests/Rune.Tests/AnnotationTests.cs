@@ -13,6 +13,49 @@ public class AnnotationTests
     private static string TempPdf() => Path.Combine(Path.GetTempPath(), $"rune-annot-{Guid.NewGuid():N}.pdf");
 
     [Fact]
+    public void SaveRecoveryCopy_KeepsEditsAndLeavesExistingSidecarAlone()
+    {
+        string source = TempPdf();
+        string? recovery = null;
+        try
+        {
+            File.Copy(CorpusPath("hello.pdf"), source);
+            File.WriteAllText(source + ".saving", "existing");
+            using var doc = PdfDocument.Open(source);
+            doc.AddMarkup(0, MarkupKind.Highlight, [new TextRect(70, 50, 240, 30)], 255, 210, 0, 102);
+            recovery = doc.SaveRecoveryCopy();
+            Assert.Equal(Path.GetDirectoryName(source), Path.GetDirectoryName(recovery));
+            Assert.Equal("existing", File.ReadAllText(source + ".saving"));
+            using var reopened = PdfDocument.Open(recovery);
+            Assert.Single(reopened.GetAnnotations(0));
+        }
+        finally
+        {
+            File.Delete(source);
+            File.Delete(source + ".saving");
+            if (recovery is not null) File.Delete(recovery);
+        }
+    }
+
+    [Fact]
+    public void SaveAs_DisposedDocumentDoesNotTruncateDestination()
+    {
+        string path = TempPdf();
+        try
+        {
+            File.WriteAllText(path, "existing");
+            var doc = PdfDocument.Open(CorpusPath("hello.pdf"));
+            doc.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => doc.SaveAs(path));
+            Assert.Equal("existing", File.ReadAllText(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void AddHighlight_SaveAs_Reopen_AnnotationPersists()
     {
         string saved = TempPdf();

@@ -5,10 +5,7 @@
     xmlns:win2d="using:Microsoft.Graphics.Canvas.UI.Xaml">
 
     <!-- ZoomMode carries pinch only; Ctrl+wheel is handled in code-behind so it
-         never raster-scales. MinZoomFactor/MaxZoomFactor must match PdfViewer's
-         MinZoom/MaxZoom: if the ScrollViewer clamps a pinch at a limit the real
-         zoom hasn't reached, RebaseZoom folds in a factor the zoom can't absorb
-         and the anchor drifts at the extremes. -->
+         never raster-scales. Code updates these relative limits after each zoom. -->
     <Grid>
         <ScrollViewer
             x:Name="Scroller"

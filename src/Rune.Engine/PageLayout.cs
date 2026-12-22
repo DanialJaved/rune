@@ -8,6 +8,7 @@ namespace Rune.Engine;
 /// </summary>
 public sealed class PageLayout
 {
+    // Spacing at 100%. Native pinch scales the entire canvas, including whitespace.
     public const double PageGap = 16;
     public const double Margin = 24;
 
@@ -36,17 +37,19 @@ public sealed class PageLayout
         {
             maxWidth = Math.Max(maxWidth, RotatedWidth(pageSizesPoints[i]) * zoom);
         }
-        TotalWidth = Math.Max(maxWidth + 2 * Margin, minViewportWidth);
+        double margin = Margin * zoom;
+        double gap = PageGap * zoom;
+        TotalWidth = Math.Max(maxWidth + 2 * margin, minViewportWidth);
 
-        double y = Margin;
+        double y = margin;
         for (int i = 0; i < pageSizesPoints.Count; i++)
         {
             double width = RotatedWidth(pageSizesPoints[i]) * zoom;
             double height = RotatedHeight(pageSizesPoints[i]) * zoom;
             _pageRects[i] = new DipRect((TotalWidth - width) / 2, y, width, height);
-            y += height + PageGap;
+            y += height + gap;
         }
-        double contentHeight = pageSizesPoints.Count > 0 ? y - PageGap + Margin : 2 * Margin;
+        double contentHeight = pageSizesPoints.Count > 0 ? y - gap + margin : 2 * margin;
 
         // When the whole document is shorter than the viewport (far zoom-out),
         // grow the layout to fill it and center the pages vertically — a canvas
@@ -102,7 +105,7 @@ public sealed class PageLayout
         while (lo < hi)
         {
             int mid = (lo + hi) / 2;
-            if (_pageRects[mid].Bottom + PageGap <= y)
+            if (_pageRects[mid + 1].Y <= y)
             {
                 lo = mid + 1;
             }

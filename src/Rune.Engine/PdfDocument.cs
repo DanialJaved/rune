@@ -36,7 +36,8 @@ public sealed partial class PdfDocument : IDisposable
         _pageSizes = new (float, float)[PageCount];
         for (int i = 0; i < PageCount; i++)
         {
-            if (!PdfiumNative.TryGetPageSize(_handle, i, out float w, out float h) || w <= 0 || h <= 0)
+            if (!PdfiumNative.TryGetPageSize(_handle, i, out float w, out float h) ||
+                !float.IsFinite(w) || !float.IsFinite(h) || w <= 0 || h <= 0)
             {
                 (w, h) = (612f, 792f); // broken page entry: pretend US Letter
             }

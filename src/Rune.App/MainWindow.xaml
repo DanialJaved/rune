@@ -108,6 +108,7 @@
                 VerticalAlignment="Center">
                 <NumberBox
                     x:Name="PageBox"
+                    ToolTipService.ToolTip="Go to page (Ctrl+G)"
                     AutomationProperties.Name="Page number"
                     Minimum="1"
                     SpinButtonPlacementMode="Hidden"
@@ -214,7 +215,7 @@
                     Style="{StaticResource IconToggleButtonStyle}"
                     Click="TextToolButton_Click"
                     IsEnabled="False"
-                    AutomationProperties.Name="Text" ToolTipService.ToolTip="Text — click anywhere on the page and type (Ctrl+T)">
+                    AutomationProperties.Name="Text" ToolTipService.ToolTip="Text — click anywhere on the page and type">
                     <FontIcon Glyph="&#xE8D2;" FontSize="{StaticResource IconGlyphSize}" />
                 </ToggleButton>
                 <ToggleButton
@@ -312,7 +313,9 @@
                             </MenuFlyoutItem.Icon>
                         </MenuFlyoutItem>
                         <MenuFlyoutSeparator />
-                        <MenuFlyoutItem x:Name="PresentMenuItem" Text="Presentation" Click="PresentMenuItem_Click" IsEnabled="False" KeyboardAcceleratorTextOverride="F5">
+                        <MenuFlyoutItem Text="Toggle full screen" Click="FullScreen_Click" KeyboardAcceleratorTextOverride="F11" />
+                        <MenuFlyoutItem x:Name="PageMenuItem" Text="Go to page…" Click="PageMenuItem_Click" IsEnabled="False" KeyboardAcceleratorTextOverride="Ctrl+G" />
+                        <MenuFlyoutItem x:Name="PresentMenuItem" Text="Presentation" Click="PresentMenuItem_Click" IsEnabled="False" KeyboardAcceleratorTextOverride="Ctrl+L">
                             <MenuFlyoutItem.Icon>
                                 <FontIcon Glyph="&#xE7F4;" />
                             </MenuFlyoutItem.Icon>
@@ -517,7 +520,7 @@
                         Padding="6,0"
                         CornerRadius="20"
                         IsEnabled="False"
-                        AutomationProperties.Name="Zoom level" ToolTipService.ToolTip="Zoom level">
+                        AutomationProperties.Name="Zoom level" ToolTipService.ToolTip="Zoom presets, fit width or fit page">
                         <TextBlock x:Name="ZoomLabel" Text="100%" Style="{StaticResource CaptionTextBlockStyle}" />
                         <Button.Flyout>
                             <MenuFlyout Placement="Top">

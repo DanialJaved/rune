@@ -20,21 +20,22 @@ public sealed partial class DocumentView : UserControl
 {
     private readonly DispatcherQueue _dispatcher;
     private readonly ObservableCollection<ThumbnailItem> _thumbnails = [];
+    private ThumbnailItem? _currentThumbnail;
 
     private PdfDocument? _document;
-    private bool _loaded;
+    private Task? _loadTask;
+    private Task? _saveTask;
+    private bool _closed;
     private bool _syncingSelection;
 
     public string FilePath { get; }
     public string DisplayName => Path.GetFileName(FilePath);
     public PdfViewer Viewer => ViewerControl;
-    public bool IsDocumentLoaded => _loaded;
+    public bool IsDocumentLoaded => _document is not null;
     public string? LoadError { get; private set; }
 
     /// <summary>Set by the shell (from settings) before load: open the sidebar once the document is ready.</summary>
     public bool OpenSidebarOnLoad { get; set; }
-
-    public event EventHandler? Loaded2;
 
     public DocumentView(string filePath)
     {
@@ -71,8 +72,6 @@ public sealed partial class DocumentView : UserControl
     public bool ShowNotice(string? title, string message, InfoBarSeverity severity, string? dismissKey = null)
         => Notice.Show(title, message, severity, dismissKey);
 
-    public void ClearNotice() => Notice.Clear();
-
     /// <summary>
     /// Runs PDFium work on the render thread — the one thread every PDFium call
     /// must funnel through (see <see cref="PdfViewer.WorkQueue"/>).
@@ -103,22 +102,28 @@ public sealed partial class DocumentView : UserControl
         });
 
     /// <summary>Opens the document (once) and populates the view. Safe to await repeatedly.</summary>
-    public async Task EnsureLoadedAsync(RecentFile? restore)
-    {
-        if (_loaded)
-        {
-            return;
-        }
-        _loaded = true;
+    public Task EnsureLoadedAsync(RecentFile? restore)
+        => _loadTask ??= LoadCoreAsync(restore);
 
+    private async Task<PdfDocument?> OpenWhileActiveAsync()
+    {
+        if (_closed) return null;
+        var opened = await RunPdfAsync(PdfWorkPriority.Interactive, () => PdfDocument.Open(FilePath));
+        if (!_closed) return opened;
+        await RunPdfAsync(PdfWorkPriority.Interactive, opened.Dispose);
+        return null;
+    }
+
+    private async Task LoadCoreAsync(RecentFile? restore)
+    {
         try
         {
-            _document = await RunPdfAsync(PdfWorkPriority.Interactive, () => PdfDocument.Open(FilePath));
+            _document = await OpenWhileActiveAsync();
+            if (_document is null) return;
         }
-        catch (Exception ex) when (ex is PdfiumException or IOException)
+        catch (Exception ex) when (ex is PdfiumException or IOException or UnauthorizedAccessException)
         {
             LoadError = ex.Message;
-            Loaded2?.Invoke(this, EventArgs.Empty);
             return;
         }
 
@@ -139,7 +144,6 @@ public sealed partial class DocumentView : UserControl
         SyncThumbnailSelection(Viewer.CurrentPage);
         _ = PopulateOutlineAsync(_document);
         _ = ReadSignatureCountAsync(_document);
-        Loaded2?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -173,6 +177,7 @@ public sealed partial class DocumentView : UserControl
 
     public void Close()
     {
+        _closed = true;
         ClearUndoHistory();
         Viewer.SetDocument(null);
         var document = _document;
@@ -192,15 +197,17 @@ public sealed partial class DocumentView : UserControl
     /// holds the source file, so this saves to a temp copy, closes, swaps the
     /// files, and reopens at the same view position.
     /// </summary>
-    public async Task SaveInPlaceAsync()
+    public Task SaveInPlaceAsync()
+        => _saveTask is { IsCompleted: false } ? _saveTask : _saveTask = SaveCoreAsync();
+
+    private async Task SaveCoreAsync()
     {
         if (_document is not { IsDirty: true } document)
         {
             return;
         }
 
-        string tmp = FilePath + ".saving";
-        await RunPdfAsync(PdfWorkPriority.Interactive, () => document.SaveAs(tmp));
+        string tmp = await RunPdfAsync(PdfWorkPriority.Interactive, document.SaveRecoveryCopy);
 
         double zoom = Viewer.Zoom;
         int rotation = Viewer.ViewRotation;
@@ -214,10 +221,10 @@ public sealed partial class DocumentView : UserControl
         {
             File.Move(tmp, FilePath, overwrite: true);
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            try { File.Delete(tmp); } catch { }
-            throw;
+            // The original document is closed. This is the only copy of the edits.
+            throw new IOException($"Could not replace the original. Your edits are saved in {tmp}.", ex);
         }
         finally
         {
@@ -225,11 +232,14 @@ public sealed partial class DocumentView : UserControl
             // reopen gives every page a fresh identity, so undo edits recorded
             // against the old document no longer apply — drop the history.
             ClearUndoHistory();
-            _document = await RunPdfAsync(PdfWorkPriority.Interactive, () => PdfDocument.Open(FilePath));
-            Viewer.SetDocument(_document);
-            Viewer.RestoreView(zoom, rotation, fraction);
-            PopulateThumbnails(_document);
-            _ = PopulateOutlineAsync(_document);
+            _document = await OpenWhileActiveAsync();
+            if (_document is { } reopened)
+            {
+                Viewer.SetDocument(reopened);
+                Viewer.RestoreView(zoom, rotation, fraction);
+                PopulateThumbnails(reopened);
+                _ = PopulateOutlineAsync(reopened);
+            }
         }
     }
 
@@ -245,6 +255,7 @@ public sealed partial class DocumentView : UserControl
     private void PopulateThumbnails(PdfDocument document)
     {
         int rotation = Viewer.ViewRotation;
+        _currentThumbnail = null;
         _thumbnails.Clear();
         for (int i = 0; i < document.PageCount; i++)
         {
@@ -274,11 +285,13 @@ public sealed partial class DocumentView : UserControl
     // Lazily render a thumbnail as its container is realized (list virtualization).
     private void ThumbList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
-        if (args.InRecycleQueue || args.Item is not ThumbnailItem item || item.IsRendered || _document is null)
+        if (args.Item is not ThumbnailItem item) return;
+        if (args.InRecycleQueue)
         {
+            if (item.IsRendered) item.Image = null;
             return;
         }
-        _ = RenderThumbnailAsync(item);
+        if (!item.IsRendered && _document is not null) _ = RenderThumbnailAsync(item);
     }
 
     /// <summary>
@@ -304,15 +317,21 @@ public sealed partial class DocumentView : UserControl
                 // rotated width so a rotated page still fills the box.
                 var (ptWidth, ptHeight) = document.GetPageSize(pageIndex);
                 float acrossPt = ViewRotationMath.SwapsAxes(rotation) ? ptHeight : ptWidth;
-                float scale = 252f / Math.Max(1f, acrossPt);
+                float tallPt = ViewRotationMath.SwapsAxes(rotation) ? ptWidth : ptHeight;
+                float scale = TileMath.PreviewScale(acrossPt, tallPt, 252, 480);
                 return document.RenderPage(pageIndex, scale, rotation);
             });
             // Drop the result if the document or rotation moved on while we waited.
-            if (_document == document && Viewer.ViewRotation == rotation)
+            try
             {
-                item.Image = ToBitmap(bmp, Viewer.NightMode);
+                if (_document == document && Viewer.ViewRotation == rotation &&
+                    ThumbList.ContainerFromItem(item) is not null)
+                    item.Image = ToBitmap(bmp, Viewer.NightMode);
             }
-            bmp.Return();
+            finally
+            {
+                bmp.Return();
+            }
         }
         catch
         {
@@ -342,13 +361,13 @@ public sealed partial class DocumentView : UserControl
             else
             {
                 // BGRA: invert colour, leave alpha alone.
-                var inverted = new byte[byteCount];
+                var inverted = page.Pixels; // exclusive until returned to the pool
                 for (int i = 0; i < byteCount; i += 4)
                 {
                     inverted[i] = (byte)(255 - page.Pixels[i]);
                     inverted[i + 1] = (byte)(255 - page.Pixels[i + 1]);
                     inverted[i + 2] = (byte)(255 - page.Pixels[i + 2]);
-                    inverted[i + 3] = page.Pixels[i + 3];
+
                 }
                 stream.Write(inverted, 0, byteCount);
             }
@@ -390,9 +409,12 @@ public sealed partial class DocumentView : UserControl
     {
         // The ring marks the page being read regardless of what is selected for
         // page editing, so it updates even when the early-return below fires.
-        for (int i = 0; i < _thumbnails.Count; i++)
+        var current = (uint)pageIndex < (uint)_thumbnails.Count ? _thumbnails[pageIndex] : null;
+        if (_currentThumbnail != current)
         {
-            _thumbnails[i].IsCurrent = i == pageIndex;
+            if (_currentThumbnail is not null) _currentThumbnail.IsCurrent = false;
+            _currentThumbnail = current;
+            if (current is not null) current.IsCurrent = true;
         }
 
         // Never collapse an in-progress multi-selection just because the
@@ -715,6 +737,20 @@ public sealed partial class DocumentView : UserControl
         await InsertBytesWithUndoAsync(bytes, at, "paste");
     }
 
+    internal async Task InsertBlankPageAsync(int at)
+    {
+        if (_document is not { } document || at < 1 || at > document.PageCount) return;
+        try
+        {
+            var bytes = await Viewer.RunOnRenderThreadAsync(PdfWorkPriority.Interactive,
+                () => document.BlankPageLike(at - 1));
+            if (_document == document && await InsertBytesWithUndoAsync(bytes, at, "insert blank") == 1)
+                Viewer.GoToPage(at);
+        }
+        catch (OperationCanceledException) { }
+        catch (PdfiumException ex) { PageOpFailed?.Invoke(this, ex.Message); }
+    }
+
     /// <summary>Insert all pages of another PDF file. Returns the number of pages inserted.</summary>
     public async Task<int> InsertPdfFileAsync(string path, int atIndex)
     {
@@ -910,7 +946,7 @@ public sealed partial class DocumentView : UserControl
         return true;
     }
 
-    private bool IsThumbListFocused()
+    internal bool IsThumbListFocused()
     {
         var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
         while (focused is not null)
@@ -1054,6 +1090,7 @@ public sealed partial class DocumentView : UserControl
         };
         paste.Click += (_, _) => _ = PastePagesAsync(insertAt);
         menu.Items.Add(paste);
+        AddMenuAction(menu, "Insert blank page after", Symbol.Page, () => _ = InsertBlankPageAsync(insertAt));
         AddMenuAction(menu, "Insert PDF here…", Symbol.Add, () => _ = PickAndInsertPdfAsync(insertAt));
         menu.Items.Add(new MenuFlyoutSeparator());
         AddMenuAction(menu, $"Extract {pages} to a new file…", Symbol.Save,

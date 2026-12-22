@@ -61,6 +61,22 @@ public partial class App : Application
             window.AppWindow.SetIcon(icon);
         }
 
+#if RUNE_BENCHMARK
+        if (Environment.GetEnvironmentVariable("RUNE_BENCH_SECONDARY") == "1")
+        {
+            int.TryParse(Environment.GetEnvironmentVariable("RUNE_BENCH_X"), out int x);
+            int.TryParse(Environment.GetEnvironmentVariable("RUNE_BENCH_Y"), out int y);
+            var area = Microsoft.UI.Windowing.DisplayArea.GetFromPoint(
+                new Windows.Graphics.PointInt32(x, y), Microsoft.UI.Windowing.DisplayAreaFallback.None);
+            if (area is null || area.IsPrimary || area.WorkArea.Width < 1200 || area.WorkArea.Height < 800)
+            {
+                Exit();
+                return;
+            }
+            window.AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(
+                area.WorkArea.X, area.WorkArea.Y, area.WorkArea.Width, area.WorkArea.Height));
+        }
+#endif
         window.Activate();
 
         // Support "Rune.exe <file.pdf> [--page N] [--zoom Z]" — the file path

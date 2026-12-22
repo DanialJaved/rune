@@ -593,28 +593,54 @@ public sealed partial class PdfDocument
     /// </summary>
     public void SaveAs(string path)
     {
-        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         lock (PdfiumLibrary.Lock)
         {
             ObjectDisposedException.ThrowIf(_handle == IntPtr.Zero, this);
-            // Commit any in-progress field edit BEFORE closing pages. PDFium
-            // keeps the value being typed in the focused widget, so saving with
-            // focus alive writes the field's previous value and silently drops
-            // what the user just entered.
-            if (_formEnv is { Handle: not 0, IsXfa: false } env)
-            {
-                PdfiumNative.FormKillFocus(env.Handle);
-            }
-            // Close pages so pending page-level state is flushed into the
-            // document before it is serialized.
-            ReleaseAllPagesLocked();
-            if (!PdfiumNative.SaveCopy(_handle, stream))
-            {
-                throw new PdfiumException("Saving the PDF failed.", 1);
-            }
+            using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+            WriteCopyLocked(stream);
         }
     }
 
-    /// <summary>Marks the document clean after a successful save-in-place swap.</summary>
-    public void MarkSaved() => IsDirty = false;
+    /// <summary>Stage edits beside the original for a same-volume replacement.</summary>
+    public string SaveRecoveryCopy()
+    {
+        string path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(FilePath))!,
+            $"Rune-recovery-{Guid.NewGuid():N}.pdf");
+        var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (stream)
+            lock (PdfiumLibrary.Lock)
+            {
+                ObjectDisposedException.ThrowIf(_handle == IntPtr.Zero, this);
+                WriteCopyLocked(stream);
+            }
+            return path;
+        }
+        catch
+        {
+            try { File.Delete(path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
+    }
+
+    private void WriteCopyLocked(Stream stream)
+    {
+        // Commit any in-progress field edit BEFORE closing pages. PDFium
+        // keeps the value being typed in the focused widget, so saving with
+        // focus alive writes the field's previous value and silently drops
+        // what the user just entered.
+        if (_formEnv is { Handle: not 0, IsXfa: false } env)
+        {
+            PdfiumNative.FormKillFocus(env.Handle);
+        }
+        // Close pages so pending page-level state is flushed into the
+        // document before it is serialized.
+        ReleaseAllPagesLocked();
+        if (!PdfiumNative.SaveCopy(_handle, stream))
+        {
+            throw new PdfiumException("Saving the PDF failed.", 1);
+        }
+    }
 }

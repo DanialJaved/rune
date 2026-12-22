@@ -74,10 +74,6 @@ public sealed partial class SignaturePad : UserControl
         InitializeTypedStyles();
     }
 
-    /// <summary>True when there is something worth saving.</summary>
-    public bool HasContent =>
-        _imported is not null || _strokes.Any(s => s.Count > 1) || TypedSignature is not null;
-
     // ---- typed ----
 
     /// <summary>

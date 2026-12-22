@@ -422,7 +422,7 @@ public sealed partial class MainWindow
 
         AddAccelerator(VirtualKey.E, Ctrl, TogglePenTool,
             textBoxAction: () => SetTextAlign(TextAlign.Center));
-        AddAccelerator(VirtualKey.L, Ctrl, action: null,
+        AddAccelerator(VirtualKey.L, Ctrl, TogglePresentation,
             textBoxAction: () => SetTextAlign(TextAlign.Left));
         AddAccelerator(VirtualKey.R, Ctrl, () => _activeViewer?.RotateClockwise(),
             textBoxAction: () => SetTextAlign(TextAlign.Right));

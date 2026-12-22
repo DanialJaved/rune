@@ -9,7 +9,7 @@ using Windows.Graphics.DirectX;
 namespace Rune.Controls;
 
 /// <summary>
-/// Fullscreen presentation surface (Evince/Papers F5): one page at a time on
+/// Fullscreen presentation surface: one page at a time on
 /// black, fit to the screen. Deliberately NOT a mode of PdfViewer — the
 /// continuous-scroll machinery stays untouched; this is a simple overlay that
 /// borrows the active viewer's render thread for its tiles.

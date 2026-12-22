@@ -23,10 +23,11 @@ public sealed partial class PdfViewer
     private (int Page, double X, double Y)? _textAnchor;
 
     /// <summary>Guards the commit path against re-entering itself from LostFocus.</summary>
-    private bool _committingText;
+    private Task? _textCommit;
 
     /// <summary>True while there is a box open, so Esc and focus rules can account for it.</summary>
     public bool IsEditingText => _textAnchor is not null;
+    internal bool HasPendingText => IsEditingText || _textCommit is { IsCompleted: false };
 
     /// <summary>The style new boxes are created with. The shell owns it and persists it.</summary>
     public TextBoxStyle TextStyle { get; private set; } = TextBoxStyle.Default;
@@ -252,52 +253,47 @@ public sealed partial class PdfViewer
     /// Writes the box into the document and closes it. An empty box is dropped
     /// silently: it was a click that changed its mind.
     /// </summary>
-    public async Task CommitTextAsync()
+    public Task CommitTextAsync()
+        => _textCommit is { IsCompleted: false } ? _textCommit : _textCommit = CommitTextCoreAsync();
+
+    private async Task CommitTextCoreAsync()
     {
-        if (_committingText || _textAnchor is not { } anchor || _document is not { } document)
+        if (_textAnchor is not { } anchor || _document is not { } document)
         {
             return;
         }
-        _committingText = true;
+        string text = TextEditor.Text;
+        _textAnchor = null;
+        TextEditor.Visibility = Visibility.Collapsed;
+        TextEditorOutline.Visibility = Visibility.Collapsed;
+        TextEditor.Text = string.Empty;
+        TextEditingChanged?.Invoke(this, false);
+
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        var content = TextStyle.ToContent(text);
+        AnnotationSpec? spec;
         try
         {
-            string text = TextEditor.Text;
-            _textAnchor = null;
-            TextEditor.Visibility = Visibility.Collapsed;
-            TextEditorOutline.Visibility = Visibility.Collapsed;
-            TextEditor.Text = string.Empty;
-            TextEditingChanged?.Invoke(this, false);
-
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                return;
-            }
-
-            var content = TextStyle.ToContent(text);
-            AnnotationSpec? spec;
-            try
-            {
-                spec = await _scheduler.RunAsync(PdfWorkPriority.Interactive,
-                    () => document.AddTextBox(anchor.Page, anchor.X, anchor.Y, content));
-            }
-            catch
-            {
-                return; // document swapped or closed mid-edit
-            }
-            if (_document != document || spec is null)
-            {
-                return;
-            }
-
-            InvalidatePage(anchor.Page);
-            DocumentEdited?.Invoke(this, EventArgs.Empty);
-            RaiseAnnotationAdded("text", anchor.Page, spec);
-            TextCommitted?.Invoke(this, EventArgs.Empty);
+            spec = await _scheduler.RunAsync(PdfWorkPriority.Interactive,
+                () => document.AddTextBox(anchor.Page, anchor.X, anchor.Y, content));
         }
-        finally
+        catch
         {
-            _committingText = false;
+            return; // document swapped or closed mid-edit
         }
+        if (_document != document || spec is null)
+        {
+            return;
+        }
+
+        InvalidatePage(anchor.Page);
+        DocumentEdited?.Invoke(this, EventArgs.Empty);
+        RaiseAnnotationAdded("text", anchor.Page, spec);
+        TextCommitted?.Invoke(this, EventArgs.Empty);
     }
 }
 

@@ -4,6 +4,19 @@ namespace Rune.Tests;
 
 public class PageLayoutTests
 {
+    [Theory]
+    [InlineData(1810, 900, 900, 1810)]
+    [InlineData(0, 1810, 900, 1810)]
+    [InlineData(900, 1810, 1810, 900)]
+    [InlineData(0, 0, 900, 900)]
+    public void Resize_UsesCurrentWindowForVisiblePages(int resizing, int actual, int reported, int expected)
+    {
+        double height = ViewerGeometry.Extent(resizing, actual, reported);
+        Assert.Equal(expected, height);
+        var layout = new PageLayout(ThreeLetterPages, 1, 0, 1000, height);
+        Assert.Equal(expected == 1810 ? 2 : 1, layout.PagesInVerticalRange(0, height).Last);
+    }
+
     private static readonly (float, float)[] ThreeLetterPages =
     [
         (612f, 792f), (612f, 792f), (612f, 792f),

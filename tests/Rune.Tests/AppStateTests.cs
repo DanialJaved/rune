@@ -67,10 +67,13 @@ public class AppStateTests
             var state = new AppState();
             state.Remember(@"C:\doc.pdf", "doc.pdf", 12, 1.25, 2, 0.33);
             state.Session = new SessionState { OpenPaths = [@"C:\doc.pdf"], ActiveIndex = 0 };
+            Assert.False(state.Settings.KeepAwakeWhileReading);
+            state.Settings.KeepAwakeWhileReading = true;
             store.Save(state);
 
             var reloaded = new AppStateStore(dir).Load();
 
+            Assert.True(reloaded.Settings.KeepAwakeWhileReading);
             Assert.Single(reloaded.Recents);
             Assert.Equal(12, reloaded.Recents[0].PageIndex);
             Assert.Equal(1.25, reloaded.Recents[0].Zoom);
