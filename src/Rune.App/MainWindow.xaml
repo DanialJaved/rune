@@ -593,13 +593,10 @@
                 </StackPanel>
             </Border>
 
-            <controls:CommandPalette x:Name="Palette" />
+            <Grid x:Name="PaletteHost" />
         </Grid>
 
         <!-- Fullscreen presentation overlay: covers ALL rows (tabs included). -->
-        <controls:PresentationView
-            x:Name="Presentation"
-            Grid.Row="0"
-            Grid.RowSpan="3" />
+        <Grid x:Name="PresentationHost" Grid.RowSpan="3" />
     </Grid>
 </Window>

@@ -58,7 +58,14 @@ public sealed partial class CommandPalette : UserControl
         Input.Focus(FocusState.Programmatic);
     }
 
-    public void Hide() => Visibility = Visibility.Collapsed;
+    public void Hide()
+    {
+        Visibility = Visibility.Collapsed;
+        // Commands capture the active viewer. Do not retain a closed tab.
+        _commands = [];
+        _goToPageFactory = null;
+        Results.ItemsSource = null;
+    }
 
     private void Input_TextChanged(object sender, TextChangedEventArgs e) => Filter(Input.Text);
 

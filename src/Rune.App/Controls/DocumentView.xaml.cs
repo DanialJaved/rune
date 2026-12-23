@@ -19,7 +19,8 @@ namespace Rune.Controls;
 public sealed partial class DocumentView : UserControl
 {
     private readonly DispatcherQueue _dispatcher;
-    private readonly ObservableCollection<ThumbnailItem> _thumbnails = [];
+    private ObservableCollection<ThumbnailItem> _thumbnails = [];
+    private readonly Stack<WriteableBitmap> _spareThumbnails = new();
     private ThumbnailItem? _currentThumbnail;
 
     private PdfDocument? _document;
@@ -42,7 +43,7 @@ public sealed partial class DocumentView : UserControl
         InitializeComponent();
         FilePath = filePath;
         _dispatcher = DispatcherQueue.GetForCurrentThread();
-        ThumbList.ItemsSource = _thumbnails;
+        Unloaded += (_, _) => _spareThumbnails.Clear();
         BookmarkList.ItemsSource = _bookmarks;
 
         ViewerControl.CurrentPageChanged += (_, page) => SyncThumbnailSelection(page);
@@ -62,7 +63,22 @@ public sealed partial class DocumentView : UserControl
     public bool IsPaneOpen
     {
         get => Split.IsPaneOpen;
-        set => Split.IsPaneOpen = value;
+        set
+        {
+            Split.IsPaneOpen = value;
+            RefreshPaneVisibility();
+            if (value && _thumbnails.Count > 0)
+            {
+                // A collapsed ListView has no measured scroll range. Wait
+                // for the pane to arrange before asking it to reveal a page.
+                _dispatcher.TryEnqueue(() =>
+                {
+                    if (_closed || !Split.IsPaneOpen || ThumbList.Visibility != Visibility.Visible) return;
+                    ThumbList.UpdateLayout();
+                    SyncThumbnailSelection(Viewer.CurrentPage);
+                });
+            }
+        }
     }
 
     /// <summary>
@@ -127,12 +143,8 @@ public sealed partial class DocumentView : UserControl
             return;
         }
 
-        Viewer.SetDocument(_document);
-
-        if (restore is not null)
-        {
-            Viewer.RestoreView(restore.Zoom, restore.Rotation, restore.ScrollFraction);
-        }
+        Viewer.SetDocument(_document, restore is null ? null :
+            (restore.Zoom, restore.Rotation, restore.ScrollFraction));
         if (OpenSidebarOnLoad)
         {
             IsPaneOpen = true;
@@ -235,8 +247,7 @@ public sealed partial class DocumentView : UserControl
             _document = await OpenWhileActiveAsync();
             if (_document is { } reopened)
             {
-                Viewer.SetDocument(reopened);
-                Viewer.RestoreView(zoom, rotation, fraction);
+                Viewer.SetDocument(reopened, (zoom, rotation, fraction));
                 PopulateThumbnails(reopened);
                 _ = PopulateOutlineAsync(reopened);
             }
@@ -256,12 +267,16 @@ public sealed partial class DocumentView : UserControl
     {
         int rotation = Viewer.ViewRotation;
         _currentThumbnail = null;
-        _thumbnails.Clear();
-        for (int i = 0; i < document.PageCount; i++)
+        // Publish the completed collection once. Per-page collection changes
+        // otherwise force the ListView to reconcile a growing list on every add.
+        var items = new ThumbnailItem[document.PageCount];
+        for (int i = 0; i < items.Length; i++)
         {
             var (ptWidth, ptHeight) = document.GetPageSize(i);
-            _thumbnails.Add(new ThumbnailItem(i, ptWidth, ptHeight, rotation));
+            items[i] = new ThumbnailItem(i, ptWidth, ptHeight, rotation);
         }
+        _thumbnails = new ObservableCollection<ThumbnailItem>(items);
+        ThumbList.ItemsSource = _thumbnails;
     }
 
     /// <summary>Re-shapes and re-renders thumbnails after the view is rotated.</summary>
@@ -288,7 +303,11 @@ public sealed partial class DocumentView : UserControl
         if (args.Item is not ThumbnailItem item) return;
         if (args.InRecycleQueue)
         {
-            if (item.IsRendered) item.Image = null;
+            if (item.Image is WriteableBitmap image)
+            {
+                item.Image = null;
+                if (_spareThumbnails.Count < 8) _spareThumbnails.Push(image);
+            }
             return;
         }
         if (!item.IsRendered && _document is not null) _ = RenderThumbnailAsync(item);
@@ -325,7 +344,8 @@ public sealed partial class DocumentView : UserControl
             try
             {
                 if (_document == document && Viewer.ViewRotation == rotation &&
-                    ThumbList.ContainerFromItem(item) is not null)
+                    (uint)pageIndex < (uint)_thumbnails.Count && _thumbnails[pageIndex] == item &&
+                    ThumbList.ContainerFromIndex(pageIndex) is not null)
                     item.Image = ToBitmap(bmp, Viewer.NightMode);
             }
             finally
@@ -346,9 +366,13 @@ public sealed partial class DocumentView : UserControl
     /// beside inverted pages was a long-standing visual bug. A 168x220 DIP
     /// thumbnail is ~55k pixels, so inverting during the copy is free.
     /// </summary>
-    private static WriteableBitmap ToBitmap(PageBitmap page, bool invert)
+    private WriteableBitmap ToBitmap(PageBitmap page, bool invert)
     {
-        var bitmap = new WriteableBitmap(page.Width, page.Height);
+        // Reuse only detached, same-size images. Mixed page sizes and rotations
+        // get a correctly sized new surface.
+        var bitmap = _spareThumbnails.TryPop(out var spare) &&
+            spare.PixelWidth == page.Width && spare.PixelHeight == page.Height
+                ? spare : new WriteableBitmap(page.Width, page.Height);
         int byteCount = page.Stride * page.Height;
 
         using (var stream = bitmap.PixelBuffer.AsStream())
@@ -367,7 +391,6 @@ public sealed partial class DocumentView : UserControl
                     inverted[i] = (byte)(255 - page.Pixels[i]);
                     inverted[i + 1] = (byte)(255 - page.Pixels[i + 1]);
                     inverted[i + 2] = (byte)(255 - page.Pixels[i + 2]);
-
                 }
                 stream.Write(inverted, 0, byteCount);
             }
@@ -1260,7 +1283,8 @@ public sealed partial class DocumentView : UserControl
         OutlineTab.IsChecked = pane == SidebarPane.Chapters;
         BookmarksTab.IsChecked = pane == SidebarPane.Bookmarks;
 
-        ThumbList.Visibility = pane == SidebarPane.Thumbnails ? Visibility.Visible : Visibility.Collapsed;
+        ThumbList.Visibility = Split.IsPaneOpen && pane == SidebarPane.Thumbnails
+            ? Visibility.Visible : Visibility.Collapsed;
         OutlineTree.Visibility = pane == SidebarPane.Chapters && _hasOutline ? Visibility.Visible : Visibility.Collapsed;
         NoOutlineLabel.Visibility = pane == SidebarPane.Chapters && !_hasOutline ? Visibility.Visible : Visibility.Collapsed;
 

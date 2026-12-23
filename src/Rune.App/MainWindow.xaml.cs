@@ -363,7 +363,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Opens a path in a new tab, or activates the existing tab if already open.</summary>
-    private async void OpenOrActivate(string path)
+    private async void OpenOrActivate(string path, double? initialZoom = null)
     {
         foreach (var obj in Tabs.TabItems)
         {
@@ -377,7 +377,16 @@ public sealed partial class MainWindow : Window
             }
         }
 
-        AddTab(path, _state.FindRecent(path), select: true);
+        var restore = _state.FindRecent(path);
+        if (initialZoom is double zoom)
+        {
+            restore = new RecentFile
+            {
+                Path = path, Zoom = zoom, Rotation = restore?.Rotation ?? 0,
+                ScrollFraction = restore?.ScrollFraction ?? 0
+            };
+        }
+        AddTab(path, restore, select: true);
         UpdateStartPageVisibility();
         if (CurrentView is { } view)
         {
@@ -836,6 +845,10 @@ public sealed partial class MainWindow : Window
     // ---------------------------------------------------------------- presentation
 
     private readonly PresentationPower _presentationPower = new();
+    private PresentationView? _presentation;
+    private CommandPalette? _palette;
+    private bool Presenting => _presentation?.IsActive == true;
+    private bool PaletteOpen => _palette?.IsOpen == true;
     private bool _closed;
 
     private void UpdateReadingPower()
@@ -843,7 +856,7 @@ public sealed partial class MainWindow : Window
         if (_closed) return;
         bool reading = _state.Settings.KeepAwakeWhileReading && !_showHome &&
             CurrentView is { IsDocumentLoaded: true, LoadError: null };
-        if ((Presentation.IsActive || reading) && Visible &&
+        if ((Presenting || reading) && Visible &&
             AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter
                 { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized })
             _presentationPower.Start();
@@ -855,7 +868,7 @@ public sealed partial class MainWindow : Window
 
     private void ToggleFullScreen()
     {
-        if (Presentation.IsActive)
+        if (Presenting)
         {
             ExitPresentation();
             return;
@@ -868,7 +881,7 @@ public sealed partial class MainWindow : Window
 
     private void TogglePresentation()
     {
-        if (Presentation.IsActive)
+        if (Presenting)
         {
             ExitPresentation();
             return;
@@ -879,11 +892,16 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        Presentation.ExitRequested -= Presentation_ExitRequested;
-        Presentation.ExitRequested += Presentation_ExitRequested;
+        // Instantiate the Win2D presentation surface only on first use.
+        if (_presentation is null)
+        {
+            _presentation = new PresentationView();
+            _presentation.ExitRequested += Presentation_ExitRequested;
+            PresentationHost.Children.Add(_presentation);
+        }
         if (!_readingFullScreen)
             AppWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen);
-        Presentation.Show(viewer, _state.Settings.NightMode);
+        _presentation.Show(viewer, _state.Settings.NightMode);
         UpdateReadingPower();
     }
 
@@ -891,12 +909,12 @@ public sealed partial class MainWindow : Window
 
     private void ExitPresentation()
     {
-        if (!Presentation.IsActive)
+        if (_presentation is not { IsActive: true })
         {
             return;
         }
-        int page = Presentation.CurrentPage;
-        Presentation.Hide();
+        int page = _presentation.CurrentPage;
+        _presentation.Hide();
         UpdateReadingPower();
         if (!_readingFullScreen)
             AppWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.Default);
@@ -1757,7 +1775,12 @@ public sealed partial class MainWindow : Window
             commands.Add(new PaletteCommand($"Open recent: {recent.DisplayName}", "", () => OpenOrActivate(path)));
         }
 
-        Palette.Show(commands, pageNumber =>
+        if (_palette is null)
+        {
+            _palette = new CommandPalette();
+            PaletteHost.Children.Add(_palette);
+        }
+        _palette.Show(commands, pageNumber =>
             _activeViewer is { PageCount: > 0 } v && pageNumber >= 1 && pageNumber <= v.PageCount
                 ? new PaletteCommand($"Go to page {pageNumber}", "", () => v.GoToPage(pageNumber - 1, recordHistory: true))
                 : null);
@@ -2011,13 +2034,13 @@ public sealed partial class MainWindow : Window
         // Escape peels off one layer at a time, outermost first.
         AddAccelerator(VirtualKey.Escape, VirtualKeyModifiers.None, () =>
         {
-            if (Presentation.IsActive)
+            if (Presenting)
             {
                 ExitPresentation();
             }
-            else if (Palette.IsOpen)
+            else if (_palette is { IsOpen: true })
             {
-                Palette.Hide();
+                _palette.Hide();
             }
             else if (IsToolOptionsOpen)
             {
@@ -2097,8 +2120,8 @@ public sealed partial class MainWindow : Window
         var accelerator = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
         accelerator.Invoked += (_, args) =>
         {
-            if (DialogHost.IsOpen || (Palette.IsOpen && key != VirtualKey.Escape)) return;
-            if (Presentation.IsActive)
+            if (DialogHost.IsOpen || (PaletteOpen && key != VirtualKey.Escape)) return;
+            if (Presenting)
             {
                 if (key is VirtualKey.Escape or VirtualKey.F11 or VirtualKey.L) ExitPresentation();
                 args.Handled = true;
@@ -2139,7 +2162,7 @@ public sealed partial class MainWindow : Window
 
     private void Content_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Handled || _activeViewer is null || _showHome || Presentation.IsActive || Palette.IsOpen || IsTextInputFocused())
+        if (e.Handled || _activeViewer is null || _showHome || Presenting || PaletteOpen || IsTextInputFocused())
         {
             return;
         }
@@ -2226,17 +2249,17 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (DialogHost.IsOpen || Palette.IsOpen) return;
+        if (DialogHost.IsOpen || PaletteOpen) return;
         // Intercept before TabView or a focused PDF field processes Tab.
         if (e.Key == VirtualKey.Tab && IsKeyDown(VirtualKey.Control) && !IsKeyDown(VirtualKey.Menu))
         {
-            if (!Presentation.IsActive) CycleTab(IsKeyDown(VirtualKey.Shift));
+            if (!Presenting) CycleTab(IsKeyDown(VirtualKey.Shift));
             e.Handled = true;
             return;
         }
 
         // Presentation owns navigation. Esc and Ctrl+L exit via accelerators.
-        if (Presentation.IsActive)
+        if (Presenting)
         {
             switch (e.Key)
             {
@@ -2244,13 +2267,13 @@ public sealed partial class MainWindow : Window
                 case VirtualKey.Down:
                 case VirtualKey.Space:
                 case VirtualKey.PageDown:
-                    Presentation.Next();
+                    _presentation?.Next();
                     e.Handled = true;
                     break;
                 case VirtualKey.Left:
                 case VirtualKey.Up:
                 case VirtualKey.PageUp:
-                    Presentation.Prev();
+                    _presentation?.Prev();
                     e.Handled = true;
                     break;
             }
@@ -2489,13 +2512,14 @@ public sealed partial class MainWindow : Window
             ShowError($"File not found: {path}");
             return;
         }
-        OpenOrActivate(path);
+        if (initialZoom is double zoom && !double.IsFinite(zoom)) initialZoom = null;
+        OpenOrActivate(path, initialZoom);
 
         // Command-line overrides for scripted testing.
         if ((initialPage ?? initialZoom) is not null && CurrentView is { } view)
         {
             await view.EnsureLoadedAsync(null);
-            if (initialZoom is double z)
+            if (initialZoom is double z && view.Viewer.Zoom != z)
             {
                 view.Viewer.SetZoom(z);
             }

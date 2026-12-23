@@ -19,6 +19,14 @@ public sealed record TileRequest(
 
 public static class TileMath
 {
+    // One viewport plus the prefetch band, with space for two additional
+    // full 1024px BGRA tiles. Bound hostile sizes before adding headroom.
+    public static long CacheBudget(long requestedBytes)
+    {
+        const long mib = 1024L * 1024;
+        return Math.Clamp(requestedBytes, 8 * mib, 248 * mib) + 8 * mib;
+    }
+
     /// <summary>
     /// Pages up to this size (px, either dimension) render as one bitmap.
     /// Kept equal to <see cref="TileSizePx"/>: bitmaps much wider than ~1.5k px

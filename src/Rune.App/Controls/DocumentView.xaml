@@ -22,6 +22,7 @@
                 <!-- Pane content: one of thumbnails / chapters / bookmarks -->
                 <ListView
                     x:Name="ThumbList"
+                    Visibility="Collapsed"
                     Grid.Row="0"
                     SelectionMode="Extended"
                     Padding="4,8"
@@ -35,6 +36,10 @@
                     Drop="ThumbList_Drop"
                     RightTapped="ThumbList_RightTapped"
                     KeyDown="ThumbList_KeyDown">
+                    <ListView.ItemsPanel>
+                        <!-- Realize one extra viewport divided across both sides. -->
+                        <ItemsPanelTemplate><ItemsStackPanel CacheLength="1" /></ItemsPanelTemplate>
+                    </ListView.ItemsPanel>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="controls:ThumbnailItem">
                             <StackPanel HorizontalAlignment="Center" Spacing="4" Padding="0,6">

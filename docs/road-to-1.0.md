@@ -4,6 +4,9 @@ The next Microsoft Store release is **1.0**. Keep development at 0.8.0 until
 the release candidate is approved. No intermediate Store releases, tags,
 automatic publishing or uploads. Sync development on a review branch only.
 
+The [performance decision and comparison protocol](reader-performance.md)
+tracks the next optimization pass and the conditions for reconsidering Rust.
+
 1. Establish an x64 Release baseline with an isolated session, synthetic
    documents, repeated page jumps, multiple tabs, close and reopen. Compare
    private bytes, working set, CPU, first tile and navigation delay on the same PC.
@@ -20,7 +23,7 @@ automatic publishing or uploads. Sync development on a review branch only.
 
 The viewer now sizes the tile cache for the visible area and prefetch band,
 releases hidden tabs' tile surfaces, reconnects the renderer on return and
-discards recycled thumbnail images. The 32 MiB minimum rises with the
+reuses detached thumbnail images. The 16 MiB minimum rises with the
 viewport up to 256 MiB. This controls one cache, not total process memory.
 The benchmark exposed two failures. A late tile could request an invalid
 Win2D repaint, and sidebar layout could undo a restored reading position.

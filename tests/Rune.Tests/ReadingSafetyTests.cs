@@ -23,6 +23,19 @@ public class ReadingSafetyTests
         Assert.Null(WebLink.Parse("https://example.org/" + new string('a', 8192)));
     }
 
+    [Theory]
+    [InlineData(0, 16)]
+    [InlineData(8, 16)]
+    [InlineData(28, 36)]
+    [InlineData(160, 168)]
+    [InlineData(300, 256)]
+    public void TileBudgetScalesWithRequiredArea(long requestedMiB, long expectedMiB)
+        => Assert.Equal(expectedMiB << 20, TileMath.CacheBudget(requestedMiB << 20));
+
+    [Fact]
+    public void TileBudgetDoesNotOverflow()
+        => Assert.Equal(256L << 20, TileMath.CacheBudget(long.MaxValue));
+
     [Fact]
     public void LargeGridOnlyVisitsIntersectingTiles()
     {

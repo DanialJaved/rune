@@ -7,6 +7,8 @@ namespace Rune.Controls
 {
     public sealed partial class PdfViewer
     {
+        internal int RenderCount, PreviewCount, DrawCount;
+        internal int LastDrawnPage = -1;
         internal long BenchmarkBytes => _tileBytes;
         internal bool HasTile(int page) => _tiles.Keys.Any(k => k.PageIndex == page && !k.IsPreview);
     }
@@ -37,12 +39,15 @@ namespace Rune
         {
             using var process = Process.GetCurrentProcess();
             using var output = new StreamWriter(Path.Combine(dir, "metrics.csv")) { AutoFlush = true };
-            output.WriteLine("phase,privateMiB,workingMiB,cpuMs,firstTileMs,tileMiB,thumbnails");
+            output.WriteLine("phase,privateMiB,workingMiB,cpuMs,firstTileMs,tileMiB,thumbnails,managedMiB,gcCommittedMiB,renders,previews,draws");
             void Sample(string phase, long latency = 0)
             {
                 process.Refresh();
                 var views = AllDocumentViews().ToArray();
-                output.WriteLine($"{phase},{process.PrivateMemorySize64 >> 20},{process.WorkingSet64 >> 20},{(long)process.TotalProcessorTime.TotalMilliseconds},{latency},{views.Sum(v => v.Viewer.BenchmarkBytes) >> 20},{views.Sum(v => v.ThumbnailCount)}");
+                output.WriteLine($"{phase},{process.PrivateMemorySize64 >> 20},{process.WorkingSet64 >> 20}," +
+                    $"{(long)process.TotalProcessorTime.TotalMilliseconds},{latency},{views.Sum(v => v.Viewer.BenchmarkBytes) >> 20}," +
+                    $"{views.Sum(v => v.ThumbnailCount)},{GC.GetTotalMemory(false) >> 20},{GC.GetGCMemoryInfo().TotalCommittedBytes >> 20}," +
+                    $"{views.Sum(v => v.Viewer.RenderCount)},{views.Sum(v => v.Viewer.PreviewCount)},{views.Sum(v => v.Viewer.DrawCount)}");
             }
             async Task WaitTile(PdfViewer viewer, int page, Stopwatch watch)
             {
@@ -53,6 +58,20 @@ namespace Rune
                 }
             }
             AppWindow.Resize(new Windows.Graphics.SizeInt32(1200, 800));
+            if (File.Exists(Path.Combine(dir, "single.bench")))
+            {
+                _state.Settings.SidebarOpenByDefault = false;
+                await LoadDocumentAsync(Path.Combine(dir, "book1.pdf"), initialZoom: 1);
+                var viewer = CurrentView!.Viewer;
+                var timer = Stopwatch.StartNew();
+                while (viewer.LastDrawnPage < 0 && timer.ElapsedMilliseconds < 10000)
+                    await Task.Delay(5);
+                if (viewer.LastDrawnPage < 0) throw new TimeoutException("No draw");
+                long startup = (long)(DateTime.UtcNow - process.StartTime.ToUniversalTime()).TotalMilliseconds;
+                await Task.Delay(1000);
+                Sample("single", startup);
+                return;
+            }
             await Task.Delay(600);
             Sample("empty");
             string[] files = ["hello", "book1", "book2", "book3", "book4"];

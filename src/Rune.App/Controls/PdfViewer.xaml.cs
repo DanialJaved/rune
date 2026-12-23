@@ -37,10 +37,9 @@ public sealed partial class PdfViewer : UserControl
     private const double MinZoom = ViewerGeometry.MinZoom;
     private const double MaxZoom = ViewerGeometry.MaxZoom;
     // Size for the viewport plus prefetch, with headroom for recently seen tiles.
-    private const long MinTileBytes = 32L * 1024 * 1024;
-    private long _tileBudget = MinTileBytes;
+    private long _tileBudget = TileMath.CacheBudget(0);
     private int _surfaceGeneration;
-    private const int PreviewCacheCapacity = 64;
+    private const int PreviewCacheCapacity = 24;
     private const float PreviewTargetWidthPx = 216f;
 
     private readonly DispatcherQueue _dispatcher;
@@ -447,7 +446,8 @@ public sealed partial class PdfViewer : UserControl
     // ---------------------------------------------------------------- document
 
     /// <summary>Shows a document (ownership stays with the caller) or clears the view.</summary>
-    public void SetDocument(PdfDocument? document)
+    public void SetDocument(PdfDocument? document,
+        (double Zoom, int Rotation, double Fraction)? position = null)
     {
         // Commit any in-flight field edit before letting go of the old document.
         if (_document is not null && IsFormFieldFocused)
@@ -488,7 +488,14 @@ public sealed partial class PdfViewer : UserControl
         ClearCaches();
         _pendingRestore = null;
         _pendingFit = false;
-        if (document is null || ViewportReady)
+        // A saved position or explicit zoom already specifies the layout.
+        // Fitting first would queue an immediately obsolete set of bitmaps.
+        if (document is not null && position is { } initial)
+        {
+            _layout = null;
+            RestoreView(initial.Zoom, initial.Rotation, initial.Fraction);
+        }
+        else if (document is null || ViewportReady)
         {
             ApplyFitMode();      // no-op for null; RebuildLayout below clears the layout
             if (document is null)
@@ -2516,6 +2523,9 @@ public sealed partial class PdfViewer : UserControl
     {
         foreach (var region in args.InvalidatedRegions)
         {
+#if RUNE_BENCHMARK
+            DrawCount++;
+#endif
             using var session = sender.CreateDrawingSession(region);
             DrawRegion(session, region);
         }
@@ -2593,6 +2603,9 @@ public sealed partial class PdfViewer : UserControl
                             h / rasterScale);
                         if (DebugLogEnabled) DebugLog($"  HIT {key.PageIndex}/{key.Row},{key.Col} bmp={entry.Bitmap.SizeInPixels.Width}x{entry.Bitmap.SizeInPixels.Height} dest=({dest.X:0},{dest.Y:0},{dest.Width:0}x{dest.Height:0}) night={_nightMode}");
                         DrawPageImage(session, entry.Bitmap, dest);
+#if RUNE_BENCHMARK
+                        LastDrawnPage = i;
+#endif
                         TouchTile(key);
                     }
                     else if (DebugLogEnabled)
@@ -2827,7 +2840,7 @@ public sealed partial class PdfViewer : UserControl
             }
         }
 
-        _tileBudget = Math.Clamp(desiredBytes + 16L * 1024 * 1024, MinTileBytes, 256L * 1024 * 1024);
+        _tileBudget = TileMath.CacheBudget(desiredBytes);
         TrimTiles();
         visible.AddRange(previews);
         visible.AddRange(prefetch);
@@ -2838,6 +2851,10 @@ public sealed partial class PdfViewer : UserControl
     /// <summary>Called on the render thread; hop to the UI thread to touch caches.</summary>
     private void OnTileRendered(TileRequest request, PageBitmap bitmap)
     {
+#if RUNE_BENCHMARK
+        Interlocked.Increment(ref RenderCount);
+        if (request.Key.IsPreview) Interlocked.Increment(ref PreviewCount);
+#endif
         int generation = _surfaceGeneration;
         bool queued = _dispatcher.TryEnqueue(() =>
         {
@@ -2897,9 +2914,7 @@ public sealed partial class PdfViewer : UserControl
         CanvasBitmap canvasBitmap;
         try
         {
-            canvasBitmap = CanvasBitmap.CreateFromBytes(
-                Canvas, bitmap.Pixels, bitmap.Width, bitmap.Height,
-                DirectXPixelFormat.B8G8R8A8UIntNormalized);
+            canvasBitmap = UploadTile(request.Key, bitmap);
         }
         catch (Exception)
         {
@@ -2909,6 +2924,11 @@ public sealed partial class PdfViewer : UserControl
         if (request.Key.IsPreview)
         {
             InsertPreview(request.Key.PageIndex, request.Key.ScaleKey, canvasBitmap);
+            // Visible tiles have priority. If the full page is already sharp,
+            // keep the preview for future zooms without repainting over it.
+            var (width, height) = _document.GetPagePixelSize(request.Key.PageIndex, RenderScale, _rotation);
+            var (cols, rows) = TileMath.GridFor(width, height);
+            if (PageFullyCached(request.Key.PageIndex, cols, rows)) return;
         }
         else
         {
@@ -2935,6 +2955,54 @@ public sealed partial class PdfViewer : UserControl
             // switch or layout change. Let it choose the valid redraw area.
             Canvas.Invalidate();
         }
+    }
+
+    private CanvasBitmap UploadTile(TileKey key, PageBitmap page)
+    {
+        // At steady zoom, successive pages usually have identical tile sizes.
+        // Reuse only a surface the byte budget would evict on this insertion.
+        long bytes = (long)page.Stride * page.Height;
+        if (!key.IsPreview && !_tiles.ContainsKey(key) && _tileBytes + bytes > _tileBudget &&
+            _tileLru.Last is { } last && _tiles.TryGetValue(last.Value, out var oldest))
+        {
+            var size = oldest.Bitmap.SizeInPixels;
+            if (size.Width == page.Width && size.Height == page.Height)
+            {
+                _tiles.Remove(last.Value);
+                _staleTiles.Remove(last.Value);
+                _tileLru.RemoveLast();
+                _tileBytes -= bytes;
+                try
+                {
+                    oldest.Bitmap.SetPixelBytes(page.Pixels);
+                    return oldest.Bitmap;
+                }
+                catch (ArgumentException)
+                {
+                    oldest.Bitmap.Dispose();
+                }
+                catch
+                {
+                    oldest.Bitmap.Dispose();
+                    throw;
+                }
+            }
+        }
+        return CanvasBitmap.CreateFromBytes(Canvas, page.Pixels, page.Width, page.Height,
+            DirectXPixelFormat.B8G8R8A8UIntNormalized);
+    }
+
+    private bool PageFullyCached(int page, int cols, int rows)
+    {
+        if ((long)cols * rows > _tiles.Count) return false;
+        int scale = TileKey.ToScaleKey(RenderScale);
+        for (int row = 0; row < rows; row++)
+        for (int col = 0; col < cols; col++)
+        {
+            var key = new TileKey(page, scale, _rotation, row, col, false);
+            if (!_tiles.ContainsKey(key) || _staleTiles.Contains(key)) return false;
+        }
+        return true;
     }
 
     /// <summary>Drops a stale mark for a tile whose re-render will never land.</summary>
