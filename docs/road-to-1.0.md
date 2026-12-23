@@ -6,6 +6,8 @@ automatic publishing or uploads. Sync development on a review branch only.
 
 The [performance decision and comparison protocol](reader-performance.md)
 tracks the next optimization pass and the conditions for reconsidering Rust.
+First verify [display sharpness](display-sharpness.md), then tackle reading
+layouts before returning to memory tuning.
 
 1. Establish an x64 Release baseline with an isolated session, synthetic
    documents, repeated page jumps, multiple tabs, close and reopen. Compare

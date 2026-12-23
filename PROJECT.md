@@ -4,6 +4,10 @@
 > historical release and branch notes below. The next Store release is 1.0.
 > Keep 0.8.0 for development. Do not tag or submit an intermediate release.
 
+> **Reading quality** — [Display sharpness](docs/display-sharpness.md) takes
+> priority over further memory tuning. Verify text at matched physical page
+> widths. Facing pages, scrolling modes and a separate cover follow this work.
+
 > A single-file brain-dump so a fresh session (human or AI) can understand
 > and continue this project without re-deriving context. Last updated for
 > **v0.8.0** (2026-08-18): the Store build finally ships a .NET runtime, text

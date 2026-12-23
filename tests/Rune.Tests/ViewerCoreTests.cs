@@ -109,6 +109,34 @@ public class PageLayoutTests
 
 public class TileMathTests
 {
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(1.75)]
+    [InlineData(2.0)]
+    public void FinalTilesShareAPixelAlignedPageOrigin(double raster)
+    {
+        var logical = new DipRect(63.66, 1047.31, 1578.77, 2203.95);
+        int w = (int)Math.Round(logical.Width * raster);
+        int h = (int)Math.Round(logical.Height * raster);
+        var page = TileMath.RasterBounds(logical, w, h, raster);
+        Assert.Equal(Math.Round(logical.X * raster), page.X * raster, 8);
+        Assert.Equal(Math.Round(logical.Y * raster), page.Y * raster, 8);
+        Assert.Equal(w, page.Width * raster, 8);
+        Assert.Equal(h, page.Height * raster, 8);
+        var (cols, rows) = TileMath.GridFor(w, h);
+        for (int row = 0; row < rows; row++)
+        for (int col = 0; col < cols; col++)
+        {
+            var (x, y, width, height) = TileMath.TileWindow(w, h, row, col);
+            Assert.Equal(Math.Round(logical.X * raster) + x + width,
+                (page.X + x / raster + width / raster) * raster, 8);
+            Assert.Equal(Math.Round(logical.Y * raster) + y + height,
+                (page.Y + y / raster + height / raster) * raster, 8);
+        }
+    }
+
     [Fact]
     public void SmallPage_IsSingleTile()
     {

@@ -19,6 +19,12 @@ public sealed record TileRequest(
 
 public static class TileMath
 {
+    // Snap the page once, then add integral pixel offsets for every tile.
+    // The logical layout remains unchanged for hit testing and zoom anchors.
+    public static DipRect RasterBounds(DipRect page, int widthPx, int heightPx, double raster)
+        => new(Math.Round(page.X * raster) / raster, Math.Round(page.Y * raster) / raster,
+            widthPx / raster, heightPx / raster);
+
     // One viewport plus the prefetch band, with space for two additional
     // full 1024px BGRA tiles. Bound hostile sizes before adding headroom.
     public static long CacheBudget(long requestedBytes)

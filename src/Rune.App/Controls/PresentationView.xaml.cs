@@ -24,6 +24,7 @@ public sealed partial class PresentationView : UserControl
     private int _page;
     private int _rotation;
     private bool _nightMode;
+    private int _surfaceVersion;
 
     private readonly Dictionary<(int Page, int Row, int Col), CanvasBitmap> _tiles = [];
     private readonly HashSet<(int Page, int Row, int Col)> _requested = [];
@@ -149,13 +150,15 @@ public sealed partial class PresentationView : UserControl
 
     private async void RequestPageTiles(int page, PdfWorkPriority priority)
     {
-        if (_viewer is null || _document is null || page < 0 || page >= _document.PageCount)
+        if (_viewer is null || _document is null || page < 0 || page >= _document.PageCount ||
+            ActualWidth < 1 || ActualHeight < 1)
         {
             return;
         }
 
         var viewer = _viewer;
         var document = _document;
+        int version = _surfaceVersion;
         float scale = ScaleFor(page);
         var (pxW, pxH) = document.GetPagePixelSize(page, scale, _rotation);
         var (cols, rows) = TileMath.GridFor(pxW, pxH);
@@ -175,6 +178,11 @@ public sealed partial class PresentationView : UserControl
                 {
                     var bmp = await viewer.RunOnRenderThreadAsync(priority,
                         () => document.RenderRegion(page, scale, _rotation, srcX, srcY, w, h));
+                    if (version != _surfaceVersion)
+                    {
+                        bmp.Return();
+                        return;
+                    }
                     bool keep = _document == document && IsActive;
                     if (keep)
                     {
@@ -197,6 +205,7 @@ public sealed partial class PresentationView : UserControl
                 }
                 catch
                 {
+                    if (version != _surfaceVersion) return;
                     _requested.Remove(key); // doc swapped/closed or corrupt page
                 }
             }
@@ -221,6 +230,7 @@ public sealed partial class PresentationView : UserControl
 
     private void ClearTiles()
     {
+        _surfaceVersion++;
         foreach (var bitmap in _tiles.Values)
         {
             bitmap.Dispose();
@@ -257,8 +267,8 @@ public sealed partial class PresentationView : UserControl
         double raster = Raster;
         double dipW = pxW / raster;
         double dipH = pxH / raster;
-        double x0 = (ActualWidth - dipW) / 2;
-        double y0 = (ActualHeight - dipH) / 2;
+        var page = TileMath.RasterBounds(
+            new DipRect((ActualWidth - dipW) / 2, (ActualHeight - dipH) / 2, dipW, dipH), pxW, pxH, raster);
 
         var (cols, rows) = TileMath.GridFor(pxW, pxH);
         for (int row = 0; row < rows; row++)
@@ -271,16 +281,16 @@ public sealed partial class PresentationView : UserControl
                 }
                 var (srcX, srcY, w, h) = TileMath.TileWindow(pxW, pxH, row, col);
                 var dest = new Windows.Foundation.Rect(
-                    x0 + srcX / raster, y0 + srcY / raster, w / raster, h / raster);
+                    page.X + srcX / raster, page.Y + srcY / raster, w / raster, h / raster);
                 if (_nightMode)
                 {
                     _invert ??= new Microsoft.Graphics.Canvas.Effects.InvertEffect();
                     _invert.Source = bitmap;
-                    session.DrawImage(_invert, dest, bitmap.Bounds);
+                    session.DrawImage(_invert, dest, bitmap.Bounds, 1f, CanvasImageInterpolation.NearestNeighbor);
                 }
                 else
                 {
-                    session.DrawImage(bitmap, dest, bitmap.Bounds);
+                    session.DrawImage(bitmap, dest, bitmap.Bounds, 1f, CanvasImageInterpolation.NearestNeighbor);
                 }
             }
         }

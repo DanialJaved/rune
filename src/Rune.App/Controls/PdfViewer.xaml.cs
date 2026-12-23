@@ -2574,17 +2574,17 @@ public sealed partial class PdfViewer : UserControl
 
         for (int i = first; i <= last; i++)
         {
-            var pageRect = _layout.GetPageRect(i);
+            var (pagePxW, pagePxH) = _document.GetPagePixelSize(i, scale, _rotation);
+            var pageRect = TileMath.RasterBounds(_layout.GetPageRect(i), pagePxW, pagePxH, rasterScale);
             var pageXamlRect = new Rect(pageRect.X, pageRect.Y, pageRect.Width, pageRect.Height);
 
             session.FillRectangle(pageXamlRect, RuneColors.PageFill(_nightMode));
 
             if (_previews.TryGetValue(i, out var preview))
             {
-                DrawPageImage(session, preview.Bitmap, pageXamlRect);
+                DrawPageImage(session, preview.Bitmap, pageXamlRect, CanvasImageInterpolation.Linear);
             }
 
-            var (pagePxW, pagePxH) = _document.GetPagePixelSize(i, scale, _rotation);
             var (cols, rows) = TileMath.GridFor(pagePxW, pagePxH);
             var (left, right) = TileMath.VisibleRange((region.X - pageRect.X) * rasterScale, (region.Right - pageRect.X) * rasterScale, cols);
             var (top, bottom) = TileMath.VisibleRange((region.Y - pageRect.Y) * rasterScale, (region.Bottom - pageRect.Y) * rasterScale, rows);
@@ -2602,7 +2602,7 @@ public sealed partial class PdfViewer : UserControl
                             w / rasterScale,
                             h / rasterScale);
                         if (DebugLogEnabled) DebugLog($"  HIT {key.PageIndex}/{key.Row},{key.Col} bmp={entry.Bitmap.SizeInPixels.Width}x{entry.Bitmap.SizeInPixels.Height} dest=({dest.X:0},{dest.Y:0},{dest.Width:0}x{dest.Height:0}) night={_nightMode}");
-                        DrawPageImage(session, entry.Bitmap, dest);
+                        DrawPageImage(session, entry.Bitmap, dest, CanvasImageInterpolation.NearestNeighbor);
 #if RUNE_BENCHMARK
                         LastDrawnPage = i;
 #endif
@@ -2645,17 +2645,18 @@ public sealed partial class PdfViewer : UserControl
     /// Draws page content, inverting colors on the GPU in night mode. Cached
     /// tiles stay in normal colors, so toggling costs nothing but a repaint.
     /// </summary>
-    private void DrawPageImage(CanvasDrawingSession session, CanvasBitmap bitmap, Rect dest)
+    private void DrawPageImage(CanvasDrawingSession session, CanvasBitmap bitmap, Rect dest,
+        CanvasImageInterpolation interpolation)
     {
         if (_nightMode)
         {
             _invertEffect ??= new Microsoft.Graphics.Canvas.Effects.InvertEffect();
             _invertEffect.Source = bitmap;
-            session.DrawImage(_invertEffect, dest, bitmap.Bounds);
+            session.DrawImage(_invertEffect, dest, bitmap.Bounds, 1f, interpolation);
         }
         else
         {
-            session.DrawImage(bitmap, dest, bitmap.Bounds);
+            session.DrawImage(bitmap, dest, bitmap.Bounds, 1f, interpolation);
         }
     }
 
@@ -2785,8 +2786,8 @@ public sealed partial class PdfViewer : UserControl
         var (first, last) = _layout.PagesInVerticalRange(extended.Y, extended.Bottom);
         for (int i = first; i <= last && last >= first; i++)
         {
-            var pageRect = _layout.GetPageRect(i);
             var (pagePxW, pagePxH) = _document.GetPagePixelSize(i, scale, _rotation);
+            var pageRect = TileMath.RasterBounds(_layout.GetPageRect(i), pagePxW, pagePxH, rasterScale);
             var (cols, rows) = TileMath.GridFor(pagePxW, pagePxH);
             var (left, right) = TileMath.VisibleRange((extended.X - pageRect.X) * rasterScale, (extended.Right - pageRect.X) * rasterScale, cols);
             var (top, bottom) = TileMath.VisibleRange((extended.Y - pageRect.Y) * rasterScale, (extended.Bottom - pageRect.Y) * rasterScale, rows);
@@ -2936,8 +2937,9 @@ public sealed partial class PdfViewer : UserControl
         }
 
         // Repaint just this tile's area.
-        var pageRect = _layout.GetPageRect(request.Key.PageIndex);
         double rs = DisplayScale;
+        var (pxWidth, pxHeight) = _document.GetPagePixelSize(request.Key.PageIndex, RenderScale, _rotation);
+        var pageRect = TileMath.RasterBounds(_layout.GetPageRect(request.Key.PageIndex), pxWidth, pxHeight, rs);
         var dirty = request.Key.IsPreview
             ? new Rect(pageRect.X, pageRect.Y, pageRect.Width, pageRect.Height)
             : new Rect(
