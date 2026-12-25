@@ -64,6 +64,56 @@ public class FacingLayoutTests
     }
 
     [Fact]
+    public void ContinuousWidthCentersCurrentPageDespiteWiderFoldout()
+    {
+        (float Width, float Height)[] sizes = [(900, 600), (450, 684), (450, 684)];
+        var (zoom, anchor) = PageLayout.FitRow(sizes, 1, 0, ReadingLayout.Single, 996, 600, false, 350);
+        var layout = new PageLayout(sizes, zoom, 0, 996, 600);
+        var (x, y) = ZoomAnchor.Restore(layout, anchor, 498, 0);
+        var rect = layout.GetPageRect(1);
+        Assert.Equal(2, zoom);
+        Assert.Equal(48, rect.X - x);
+        Assert.Equal(48, x + 996 - rect.Right);
+        Assert.Equal(350, (y + 600 * PageLayout.ReadingFraction - rect.Y) / zoom, 6);
+
+        var start = PageLayout.FitRow(sizes, 0, 0, ReadingLayout.Single, 996, 600, false);
+        Assert.Equal(-PageLayout.Margin, start.Anchor.LocalY);
+    }
+
+    [Theory]
+    [InlineData(ReadingLayout.Facing, 3, 0, 2)]
+    [InlineData(ReadingLayout.FacingWithCover, 2, 1, 1)]
+    [InlineData(ReadingLayout.Single, 2, 0, 2)]
+    public void FitPageCentersEntireCurrentRowRegardlessOfScroll(ReadingLayout mode, int page, int rotation, int first)
+    {
+        (float Width, float Height)[] sizes = [.. Sizes, (900, 1000), (600, 700)];
+        var fit = PageLayout.FitRow(sizes, page, rotation, mode, 800, 400, true, 80);
+        Assert.Equal(fit, PageLayout.FitRow(sizes, page, rotation, mode, 800, 400, true, 10));
+        var layout = new PageLayout(sizes, fit.Zoom, rotation, 800, 400, mode);
+        var (x, y) = ZoomAnchor.Restore(layout, fit.Anchor, 400, 0);
+        var left = layout.GetPageRect(first);
+        var right = layout.GetPageRect(page);
+        Assert.Equal(first, layout.PageAt(y + 400 * PageLayout.ReadingFraction));
+        Assert.Equal(left.X - x, x + 800 - right.Right, 6);
+        Assert.Equal(left.Y - y, y + 400 - Math.Max(left.Bottom, right.Bottom), 6);
+        Assert.True(left.X >= x && left.Y >= y);
+        Assert.Equal(PageLayout.Margin * fit.Zoom, Math.Min(left.Y - y, left.X - x), 6);
+    }
+
+    [Fact]
+    public void WidthLimitedSpreadCanRefitWithoutChangingZoom()
+    {
+        (float Width, float Height)[] sizes = [(450, 684), (450, 684), (450, 684), (450, 684)];
+        var fit = PageLayout.FitRow(sizes, 3, 0, ReadingLayout.Facing, 964, 800, true);
+        Assert.Equal(1, fit.Zoom);
+        var layout = new PageLayout(sizes, 1, 0, 964, 800, ReadingLayout.Facing);
+        var (x, y) = ZoomAnchor.Restore(layout, fit.Anchor, 482, 0);
+        Assert.Equal(0, x);
+        Assert.Equal(58, layout.GetPageRect(2).Y - y);
+        Assert.True(layout.GetPageRect(3).Bottom <= Math.Min(y + 800, layout.TotalHeight));
+    }
+
+    [Fact]
     public void RotatedFitAndZoomUseTheRightPage()
     {
         const ReadingLayout mode = ReadingLayout.FacingWithCover;

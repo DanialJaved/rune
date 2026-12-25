@@ -500,13 +500,14 @@ public sealed partial class PdfViewer : UserControl
 
         _scheduler.SetDocument(document);
         ClearCaches();
+        _layout = null;
+        Scroller.ChangeView(0, 0, 1f, disableAnimation: true);
         _pendingRestore = null;
         _pendingFit = false;
         // A saved position or explicit zoom already specifies the layout.
         // Fitting first would queue an immediately obsolete set of bitmaps.
         if (document is not null && position is { } initial)
         {
-            _layout = null;
             RestoreView(initial.Zoom, initial.Rotation, initial.Fraction, initial.Page);
         }
         else if (document is null || ViewportReady)
@@ -520,12 +521,10 @@ public sealed partial class PdfViewer : UserControl
         else
         {
             // Not measured yet: drop the old layout and wait for SizeChanged.
-            _layout = null;
             Canvas.Width = 0;
             Canvas.Height = 0;
             _pendingFit = true;
         }
-        Scroller.ChangeView(0, 0, 1f, disableAnimation: true);
         Canvas.Invalidate();
         UpdateDesiredTiles();
         PrefetchVisiblePageData(); // ChangeView(0,0) on a fresh doc fires no ViewChanged
@@ -610,10 +609,10 @@ public sealed partial class PdfViewer : UserControl
     /// Sets zoom, keeping the document point under <paramref name="viewportAnchor"/>
     /// (default: viewport center) stationary on screen.
     /// </summary>
-    public void SetZoom(double newZoom, Point? viewportAnchor = null, FitMode fitMode = FitMode.None)
+    public void SetZoom(double newZoom, Point? viewportAnchor = null)
     {
         newZoom = Math.Clamp(newZoom, MinZoom, MaxZoom);
-        _fitMode = fitMode;
+        _fitMode = FitMode.None;
         if (_layout is null || Math.Abs(newZoom - _zoom) < 0.0001)
         {
             bool changed = _zoom != newZoom;
@@ -628,14 +627,18 @@ public sealed partial class PdfViewer : UserControl
         // Recentring can change the canvas origin even when page spacing scales.
         var anchor = ZoomAnchor.Capture(
             _layout, Scroller.HorizontalOffset, Scroller.VerticalOffset, viewportPoint.X, viewportPoint.Y);
+        ZoomTo(newZoom, anchor, viewportPoint);
+    }
 
+    private void ZoomTo(double newZoom, PageAnchor anchor, Point viewportPoint)
+    {
+        bool changed = newZoom != _zoom;
         _zoom = newZoom;
         RebuildLayout();
         ScrollToAnchor(anchor, viewportPoint);
 
-        Canvas.Invalidate();
         UpdateDesiredTiles();
-        ZoomChanged?.Invoke(this, _zoom);
+        if (changed) ZoomChanged?.Invoke(this, _zoom);
     }
 
     /// <summary>
@@ -688,7 +691,7 @@ public sealed partial class PdfViewer : UserControl
         if (_layout is null || (mode == LayoutMode && (paged ?? Paged) == Paged) || _layout.PageCount == 0) return;
         var page = _currentPage;
         var rect = _layout.GetPageRect(page);
-        var center = new Point(ViewportW / 2, ViewportH * 0.4);
+        var center = new Point(ViewportW / 2, ViewportH * PageLayout.ReadingFraction);
         var anchor = new PageAnchor(page,
             Math.Clamp(Scroller.HorizontalOffset + center.X - rect.X, 0, rect.Width) / _zoom,
             (Scroller.VerticalOffset + center.Y - rect.Y) / _zoom);
@@ -697,17 +700,20 @@ public sealed partial class PdfViewer : UserControl
         ClearObjectSelection();
         Paged = paged ?? Paged;
         LayoutMode = mode;
-        if (_fitMode == FitMode.None) RebuildLayout();
+        if (_fitMode == FitMode.None)
+        {
+            RebuildLayout();
+            ScrollToAnchor(anchor, center);
+        }
         else ApplyFitMode();
-        ScrollToAnchor(anchor, center);
         SetCurrentPage(page);
         UpdateDesiredTiles();
         PrefetchVisiblePageData();
     }
 
-    private void ApplyFitMode()
+    private void ApplyFitMode(bool fromTop = false)
     {
-        if (_document is null || _pageSizes.Length == 0)
+        if (_document is null || _pageSizes.Length == 0 || _fitMode == FitMode.None)
         {
             return;
         }
@@ -717,24 +723,23 @@ public sealed partial class PdfViewer : UserControl
             _pendingFit = true; // never fit against a guessed viewport size
             return;
         }
-        const double padding = 2 * PageLayout.Margin;
-        var (pageW, pageH, _) = PageLayout.MeasureRow(_pageSizes,
-            Math.Clamp(_currentPage, 0, _pageSizes.Length - 1), _rotation, LayoutMode);
-
-        // Keep later spreads within the viewport even when fitting a lone cover.
-        if (!Paged && _fitMode == FitMode.FitPage && LayoutMode != ReadingLayout.Single)
-            pageW = PageLayout.WidestRow(_pageSizes, _rotation, LayoutMode);
-
-        double zoom = _fitMode switch
+        int page = Math.Clamp(_currentPage, 0, _pageSizes.Length - 1);
+        double? readingY = null;
+        if (!fromTop && _fitMode == FitMode.FitWidth && _layout is not null && _layout.ContainsPage(page))
         {
-            FitMode.FitWidth => ViewportW / ((Paged ? pageW : PageLayout.WidestRow(_pageSizes, _rotation, LayoutMode)) + padding),
-            FitMode.FitPage => Math.Min(ViewportW / (pageW + padding), ViewportH / (pageH + padding)),
-            _ => _zoom,
-        };
-        // Anchor at the viewport's top-left so the reading position scales
-        // proportionally — center-anchoring would scroll the view away from
-        // the document top when a fit re-applies (e.g. on window resize).
-        SetZoom(zoom, viewportAnchor: new Point(0, 0), fitMode: _fitMode);
+            double offset = Scroller.VerticalOffset - _layout.GetPageRect(page).Y;
+            // If the top is visible, keep it visible when enlarging the page.
+            if (offset > 0) readingY = (offset + ViewportH * PageLayout.ReadingFraction) / _layout.Zoom;
+        }
+
+        var fit = PageLayout.FitRow(_pageSizes, page, _rotation, LayoutMode,
+            ViewportW, ViewportH, _fitMode == FitMode.FitPage, readingY);
+        // A second click must realign a scrolled page even at the same zoom.
+        var target = new Point(ViewportW / 2, 0);
+        if (fromTop && _layout is not null && fit.Zoom == _zoom)
+            ScrollToAnchor(fit.Anchor, target);
+        else
+            ZoomTo(fit.Zoom, fit.Anchor, target);
     }
 
     public void RotateClockwise() => Rotate(+1);
@@ -836,6 +841,12 @@ public sealed partial class PdfViewer : UserControl
             PushHistory();
         }
         pageIndex = Math.Clamp(pageIndex, 0, _document.PageCount - 1);
+        if (!Paged && _fitMode != FitMode.None)
+        {
+            SetCurrentPage(pageIndex);
+            ApplyFitMode(fromTop: true);
+            return;
+        }
         EnsureSpread(pageIndex);
         if (_layout is null) return;
         var rect = _layout.GetPageRect(pageIndex);
@@ -1110,7 +1121,7 @@ public sealed partial class PdfViewer : UserControl
         {
             return;
         }
-        int page = _layout.PageAt(Scroller.VerticalOffset + ViewportH * 0.4);
+        int page = _layout.PageAt(Scroller.VerticalOffset + ViewportH * PageLayout.ReadingFraction);
         if (LayoutMode != ReadingLayout.Single && _layout.PageCount > 0)
         {
             var left = _layout.GetPageRect(page);

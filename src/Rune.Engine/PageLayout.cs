@@ -13,6 +13,7 @@ public sealed class PageLayout
     // Spacing at 100%. Native pinch scales the entire canvas, including whitespace.
     public const double PageGap = 16;
     public const double Margin = 24;
+    public const double ReadingFraction = 0.4;
 
     private readonly DipRect[] _pageRects;
 
@@ -120,6 +121,32 @@ public sealed class PageLayout
             i = row.Last + 1;
         }
         return width;
+    }
+
+    /// <summary>
+    /// Fit the current row, even when a wider row elsewhere sets the canvas width.
+    /// Restore the anchor at the top centre of the viewport.
+    /// </summary>
+    public static (double Zoom, PageAnchor Anchor) FitRow(
+        IReadOnlyList<(float Width, float Height)> sizes, int page, int rotation, ReadingLayout mode,
+        double viewportWidth, double viewportHeight, bool wholePage, double? readingY = null)
+    {
+        var row = MeasureRow(sizes, page, rotation, mode);
+        double zoom = viewportWidth / (row.Width + 2 * Margin);
+        if (wholePage)
+            zoom = Math.Min(zoom, viewportHeight / (row.Height + 2 * Margin));
+        zoom = Math.Clamp(zoom, ViewerGeometry.MinZoom, ViewerGeometry.MaxZoom);
+
+        double visibleHeight = viewportHeight / zoom;
+        double top = (row.Height - visibleHeight) / 2;
+        if (!wholePage && visibleHeight < row.Height + 2 * Margin)
+        {
+            // Keep the reading line under the same point used for page tracking.
+            top = readingY.HasValue
+                ? Math.Clamp(readingY.Value - visibleHeight * ReadingFraction, -Margin, row.Height + Margin - visibleHeight)
+                : -Margin;
+        }
+        return (zoom, new PageAnchor(RowStart(page, mode), row.Width / 2, top));
     }
 
     public DipRect GetPageRect(int pageIndex) => _pageRects[pageIndex];
