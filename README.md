@@ -15,7 +15,7 @@
 
 [![CI](https://github.com/DanialJaved/rune/actions/workflows/ci.yml/badge.svg)](https://github.com/DanialJaved/rune/actions/workflows/ci.yml)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![Sponsor](https://img.shields.io/badge/Sponsor-bf3989?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/DanialJaved)
+[![Leave a tip on Ko-fi](https://img.shields.io/badge/Leave_a_tip_on_Ko--fi-0069ad?logo=kofi&logoColor=white)](https://ko-fi.com/danialjaved)
 
 <img src="docs/store-screenshots/01-reading-light.png" alt="Rune reading a 297-page document, with page thumbnails in the sidebar and the annotation toolbar in the header">
 
