@@ -75,6 +75,8 @@ code, kbd {
 
 /* ---------------------------------------------------------------- header */
 
+#support { scroll-margin-top: 64px; }
+
 header.site {
   position: sticky;
   top: 0;
