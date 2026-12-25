@@ -13,6 +13,34 @@ public class AnnotationTests
     private static string TempPdf() => Path.Combine(Path.GetTempPath(), $"rune-annot-{Guid.NewGuid():N}.pdf");
 
     [Fact]
+    public void Highlight_LinesColorAndOpacitySurviveReopen()
+    {
+        string path = TempPdf();
+        try
+        {
+            using (var doc = PdfDocument.Open(CorpusPath("hello.pdf")))
+            {
+                doc.AddMarkup(0, MarkupKind.Highlight, [new(70, 50, 180, 15), new(70, 80, 90, 15)], 255, 210, 0, 102);
+                var hit = Assert.IsType<HighlightHit>(doc.FindHighlight(0, 100, 87));
+                Assert.Equal(2, hit.Lines.Length);
+                Assert.Null(doc.FindHighlight(0, 100, 72));
+                Assert.Null(doc.FindHighlight(0, 200, 87));
+                Assert.True(doc.EditHighlight(hit, (20, 200, 90, 153)));
+                Assert.False(doc.EditHighlight(hit, null));
+                doc.SaveAs(path);
+            }
+            using var reopened = PdfDocument.Open(path);
+            var saved = Assert.IsType<HighlightHit>(reopened.FindHighlight(0, 90, 56));
+            Assert.Equal((20, 200, 90, 153), ((int)saved.Spec.Color.R, (int)saved.Spec.Color.G, (int)saved.Spec.Color.B, (int)saved.Spec.Color.A));
+            Assert.True(reopened.EditHighlight(saved, null));
+            Assert.Empty(reopened.GetAnnotations(0));
+            reopened.AddAnnotationFromSpec(saved.Spec);
+            Assert.True(reopened.EditHighlight(saved, (255, 210, 0, 102)));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void SaveRecoveryCopy_KeepsEditsAndLeavesExistingSidecarAlone()
     {
         string source = TempPdf();

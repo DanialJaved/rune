@@ -71,7 +71,7 @@ public sealed partial class PdfViewer
     private bool IsResizingStamp => _resizeCorner >= 0;
 
     /// <summary>True while something placed is selected, so Esc and Delete can be claimed.</summary>
-    public bool HasSelectedObject => _selected is not null;
+    public bool HasSelectedObject => _selected is not null || _highlight is not null;
 
     /// <summary>FPDF_ANNOT_SUBTYPE_STAMP.</summary>
     private const int StampSubtype = 13;
@@ -112,6 +112,7 @@ public sealed partial class PdfViewer
     /// <summary>Drops the selection. Returns true when there was one, so Esc can be consumed.</summary>
     public bool ClearObjectSelection()
     {
+        if (ClearHighlight()) return true;
         if (_selected is null)
         {
             return false;
@@ -517,6 +518,7 @@ public sealed partial class PdfViewer
     /// <summary>Removes the selected object, reusing the eraser's capture-then-remove path.</summary>
     public void DeleteSelectedObject()
     {
+        if (_highlight is { } hit) { ApplyHighlight(hit, null); return; }
         if (_selected is { } selected && _layout is not null)
         {
             // The eraser hit-tests from a document point, so the object's centre

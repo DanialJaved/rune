@@ -71,6 +71,8 @@
             LostFocus="TextEditor_LostFocus"
             KeyDown="TextEditor_KeyDown"
             SizeChanged="TextEditor_SizeChanged" />
+        <InfoBar x:Name="HighlightNotice" Severity="Warning" VerticalAlignment="Top"
+                 HorizontalAlignment="Center" Margin="12" IsClosable="True" />
         <InfoBar x:Name="DraftWarning" Severity="Error" IsClosable="False"
                  Title="Couldn’t add text to this PDF" VerticalAlignment="Bottom"
                  HorizontalAlignment="Center" Margin="12,12,12,72" MaxWidth="540">

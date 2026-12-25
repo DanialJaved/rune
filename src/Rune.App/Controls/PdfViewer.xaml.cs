@@ -210,6 +210,7 @@ public sealed partial class PdfViewer : UserControl
             {
                 return;
             }
+            ClearHighlight();
             _activeTool = value;
             if (_isDrawingInk && value != AnnotationTool.Pen)
             {
@@ -459,6 +460,7 @@ public sealed partial class PdfViewer : UserControl
     public void SetDocument(PdfDocument? document,
         (double Zoom, int Rotation, double Fraction, ReadingLayout Mode, int Page)? position = null)
     {
+        ClearHighlight();
         // Commit any in-flight field edit before letting go of the old document.
         if (_document is not null && IsFormFieldFocused)
         {
@@ -1256,7 +1258,7 @@ public sealed partial class PdfViewer : UserControl
     }
 
     /// <summary>Stops tile production ahead of a page mutation (stale requests would be out of range).</summary>
-    internal void PreparePageMutation() => _scheduler.SetDesired([]);
+    internal void PreparePageMutation() { ClearHighlight(); _scheduler.SetDesired([]); }
 
     /// <summary>
     /// Rebuilds every page-derived cache after pages were deleted/moved/
@@ -1369,6 +1371,8 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
 
+        if (await SelectHighlightAsync(position, true) || _document != document) return;
+
         if (_selection is { Count: > 0 } sel && sel.PageIndex == page &&
             sel.Rects.Any(r => localX >= r.X && localX <= r.X + r.Width && localY >= r.Y && localY <= r.Y + r.Height))
         {
@@ -1428,6 +1432,7 @@ public sealed partial class PdfViewer : UserControl
             var annotations = await _scheduler.RunAsync(
                 PdfWorkPriority.Interactive, () => document.GetAnnotations(page));
             hit = HitTestAnnotation(annotations, localX, localY);
+            if (hit?.Subtype == (int)MarkupKind.Highlight) hit = null;
         }
         catch
         {
@@ -1892,6 +1897,8 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
 
+        ClearHighlight();
+        _highlightPress = null;
         // A press on the page ends any trip to the format bar, so an open box
         // goes back to committing on focus loss as normal. Without this a bar
         // interaction that never restyled anything would leave the box unable to
@@ -1912,6 +1919,7 @@ public sealed partial class PdfViewer : UserControl
         switch (_activeTool)
         {
             case AnnotationTool.Highlighter:
+                _highlightPress = (e.Pointer.PointerId, docPoint);
                 // Reuses the ordinary selection machinery; the mark is applied
                 // on release (see Canvas_PointerReleased), so dragging over text
                 // highlights it in one gesture. Exclusive whatever the device:
@@ -1962,6 +1970,8 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
 
+        if (HitTestLink(docPoint) is null)
+            _highlightPress = (e.Pointer.PointerId, docPoint);
         if (StartPan(e, docPoint))
         {
             e.Handled = true;
@@ -2015,11 +2025,17 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        var point = DocumentPointFromPointer(e);
+        bool click = _highlightPress is { } press && press.Id == e.Pointer.PointerId &&
+            Math.Abs(point.X - press.Start.X) < 4 && Math.Abs(point.Y - press.Start.Y) < 4;
+        _highlightPress = null;
+        if (click && _isSelecting) _selection = null;
         if (_pan != null) MovePan(e);
         if (EndPointerGesture(e.Pointer, DocumentPointFromPointer(e), cancelled: false))
         {
             e.Handled = true;
         }
+        if (click) _ = SelectHighlightAsync(point, false);
     }
 
     /// <summary>
@@ -2755,6 +2771,7 @@ public sealed partial class PdfViewer : UserControl
 
         DrawLiveInk(session);
         DrawStampSelection(session);
+        DrawSelectedHighlight(session);
         DrawStampGhost(session);
     }
 
