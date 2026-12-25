@@ -4,6 +4,9 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:win2d="using:Microsoft.Graphics.Canvas.UI.Xaml">
 
+    <UserControl.Resources>
+        <PathIcon x:Key="OpenPalm" Data="M4,10 L4,4 Q4,2 6,3 L6,9 L7,9 L7,2 Q8,0 9,2 L9,9 L10,9 L10,3 Q11,1 12,3 L12,10 L13,10 L13,6 Q14,4 15,6 L15,12 Q15,19 8,17 L1,11 Q0,9 2,9 Z" />
+    </UserControl.Resources>
     <!-- ZoomMode carries pinch only; Ctrl+wheel is handled in code-behind so it
          never raster-scales. Code updates these relative limits after each zoom. -->
     <Grid>
@@ -23,6 +26,13 @@
                 RegionsInvalidated="Canvas_RegionsInvalidated"
                 CreateResources="Canvas_CreateResources" />
         </ScrollViewer>
+        <!-- The native I-beam remains the hotspot. This badge scales with Windows. -->
+        <Path x:Name="MarkerBadge" Visibility="Collapsed" IsHitTestVisible="False"
+              HorizontalAlignment="Left" VerticalAlignment="Top"
+              Data="M1,14 L3,9 L11,1 L15,5 L7,13 L1,14 Z M3,9 L7,13"
+              Stroke="{ThemeResource TextFillColorPrimaryBrush}" StrokeThickness="1.5">
+            <Path.RenderTransform><TranslateTransform x:Name="MarkerOffset" /></Path.RenderTransform>
+        </Path>
 
         <!-- The text box being typed into, above the page rather than on it.
              A real TextBox brings IME, selection, clipboard and accessibility

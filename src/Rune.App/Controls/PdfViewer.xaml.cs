@@ -216,6 +216,8 @@ public sealed partial class PdfViewer : UserControl
                 CancelInkStroke();
             }
             ClearSelectionState();
+            _pointerOverLink = false;
+            MarkerBadge.Visibility = Visibility.Collapsed;
             ProtectedCursor = Microsoft.UI.Input.InputSystemCursor.Create(CursorFor(value));
             ActiveToolChanged?.Invoke(this, value);
         }
@@ -223,7 +225,9 @@ public sealed partial class PdfViewer : UserControl
 
     private Microsoft.UI.Input.InputSystemCursorShape CursorFor(AnnotationTool tool) => tool switch
     {
-        AnnotationTool.Pen or AnnotationTool.Highlighter => Microsoft.UI.Input.InputSystemCursorShape.Cross,
+        AnnotationTool.Highlighter => Microsoft.UI.Input.InputSystemCursorShape.IBeam,
+        AnnotationTool.None when !_hand => Microsoft.UI.Input.InputSystemCursorShape.IBeam,
+        AnnotationTool.Pen => Microsoft.UI.Input.InputSystemCursorShape.Cross,
         // A note, a picture and a signature are all placed at a point, so the
         // crosshair says where the point is.
         AnnotationTool.Note or AnnotationTool.Signature or AnnotationTool.Image
@@ -317,7 +321,12 @@ public sealed partial class PdfViewer : UserControl
         Canvas.PointerPressed += Canvas_PointerPressed;
         Canvas.PointerReleased += Canvas_PointerReleased;
         Canvas.RightTapped += Canvas_RightTapped;
-        Canvas.PointerExited += (_, _) => SetLinkCursor(false);
+        Canvas.PointerExited += (_, _) =>
+        {
+            MarkerBadge.Visibility = Visibility.Collapsed;
+            SetLinkCursor(false);
+        };
+        ProtectedCursor = Microsoft.UI.Input.InputSystemCursor.Create(CursorFor(ActiveTool));
 
         // A gesture the system takes away never raises PointerReleased. Touch
         // makes that routine — the ScrollViewer's pan wins the contact and the
@@ -1778,6 +1787,17 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (ActiveTool == AnnotationTool.Highlighter &&
+            e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse)
+        {
+            var pos = e.GetCurrentPoint(this).Position;
+            MarkerOffset.X = pos.X + 7;
+            MarkerOffset.Y = pos.Y + 6;
+            if (MarkerBadge.Fill is not Microsoft.UI.Xaml.Media.SolidColorBrush brush || brush.Color != _markupColor)
+                MarkerBadge.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(_markupColor);
+            MarkerBadge.Visibility = pos.X >= 0 && pos.X < ActualWidth - 24 && pos.Y >= 0 && pos.Y < ActualHeight - 24
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
         var doc = DocumentPointFromPointer(e);
 
         if (MovePan(e))

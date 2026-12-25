@@ -101,7 +101,10 @@ public sealed partial class PdfViewer
             var item = new ToggleMenuFlyoutItem
             {
                 Text = label,
-                Icon = new FontIcon { Glyph = glyph },
+                Icon = label == "Hand" ? new PathIcon
+                {
+                    Data = ((PathIcon)Resources["OpenPalm"]).Data
+                } : new FontIcon { Glyph = glyph },
                 IsChecked = active,
             };
             BindShortcut(item, shortcut, choose);
