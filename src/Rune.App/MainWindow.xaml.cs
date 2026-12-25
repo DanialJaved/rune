@@ -1593,6 +1593,25 @@ public sealed partial class MainWindow : Window
         return SettingsSection("Help and feedback", help);
     }
 
+    private static Expander BuildSupportSection()
+    {
+        var support = new StackPanel { Spacing = 6 };
+        support.Children.Add(new TextBlock
+        {
+            Text = "Rune is free and open source. If you enjoy using it, you can support development, leave a review or share it with others.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        // The website owns payment links. No account data or payment SDK in the reader.
+        foreach (var (label, url) in new[]
+        {
+            ("Ways to support Rune", "https://danialjaved.github.io/rune/#support"),
+            ("Review on Microsoft Store", "https://apps.microsoft.com/detail/9NH37840QDM6"),
+            ("Star on GitHub", "https://github.com/DanialJaved/rune"),
+        })
+            support.Children.Add(new HyperlinkButton { Content = label, NavigateUri = new Uri(url) });
+        return SettingsSection("Support Rune", support);
+    }
+
     private static Expander BuildAboutSection()
     {
         var about = new StackPanel { Spacing = 6 };
@@ -1666,7 +1685,7 @@ public sealed partial class MainWindow : Window
         readingPanel.Children.Add(vimCheck);
         // Keep every section discoverable on short screens. Collapsing a
         // section retains its controls, including any unsaved preferences.
-        var sections = new[] { SettingsSection("Reading", readingPanel), BuildHelpSection(), BuildAboutSection() };
+        var sections = new[] { SettingsSection("Reading", readingPanel), BuildHelpSection(), BuildSupportSection(), BuildAboutSection() };
         foreach (var section in sections)
         {
             section.Expanding += (_, _) =>
