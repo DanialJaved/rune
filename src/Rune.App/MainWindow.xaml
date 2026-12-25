@@ -557,7 +557,7 @@
 
             <!-- Find bar -->
             <Border
-                x:Name="FindBar"
+                x:Name="FindBar" Width="470"
                 Visibility="Collapsed"
                 VerticalAlignment="Top"
                 HorizontalAlignment="Right"
@@ -567,13 +567,24 @@
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 CornerRadius="8">
-                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <StackPanel Spacing="6">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                    <ToggleButton x:Name="DocumentTab" Content="Document" Click="DocumentTab_Click" ToolTipService.ToolTip="Find in document (Ctrl+F)" />
+                    <ToggleButton x:Name="CommandsTab" Content="Commands" Click="CommandsTab_Click" ToolTipService.ToolTip="Find a command (Ctrl+K)" />
+                </StackPanel>
+                <Grid ColumnSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
                     <TextBox
                         x:Name="FindBox"
-                        Width="220"
+                        AutomationProperties.Name="Search"
                         PlaceholderText="Find in document"
                         TextChanged="FindBox_TextChanged"
                         KeyDown="FindBox_KeyDown" />
+                    <StackPanel x:Name="DocumentActions" Grid.Column="1" Orientation="Horizontal" Spacing="4">
                     <TextBlock
                         x:Name="FindCount"
                         VerticalAlignment="Center"
@@ -596,14 +607,18 @@
                             Width="{StaticResource TouchTargetMin}" Height="{StaticResource TouchTargetMin}" Padding="0">
                         <FontIcon Glyph="&#xE70D;" FontSize="12" />
                     </Button>
-                    <Button x:Name="FindClose" Click="FindClose_Click" AutomationProperties.Name="Close find bar" ToolTipService.ToolTip="Close search (Esc)"
+                    </StackPanel>
+                    <Button Grid.Column="2" x:Name="FindClose" Click="FindClose_Click" AutomationProperties.Name="Close find bar" ToolTipService.ToolTip="Close search (Esc)"
                             Width="{StaticResource TouchTargetMin}" Height="{StaticResource TouchTargetMin}" Padding="0">
                         <FontIcon Glyph="&#xE711;" FontSize="12" />
                     </Button>
+                </Grid>
+                <ListView x:Name="DocumentResults" MaxHeight="190" Visibility="Collapsed"
+                          AutomationProperties.Name="Document matches" DisplayMemberPath="DisplayText"
+                          IsItemClickEnabled="True" ItemClick="DocumentResult_Click" />
+                <Grid x:Name="PaletteHost" />
                 </StackPanel>
             </Border>
-
-            <Grid x:Name="PaletteHost" />
         </Grid>
 
         <!-- Fullscreen presentation overlay: covers ALL rows (tabs included). -->

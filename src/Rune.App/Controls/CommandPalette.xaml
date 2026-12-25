@@ -5,59 +5,40 @@
     xmlns:controls="using:Rune.Controls"
     Visibility="Collapsed">
 
-    <Border
-        MaxWidth="560"
-        MaxHeight="420"
-        Margin="0,8,0,0"
-        VerticalAlignment="Top"
-        HorizontalAlignment="Center"
-        CornerRadius="8"
-        BorderThickness="1"
-        BorderBrush="{ThemeResource SurfaceStrokeColorDefaultBrush}"
-        Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
-        Translation="0,0,32">
-        <Border.Shadow>
-            <ThemeShadow />
-        </Border.Shadow>
-        <Grid MinWidth="480">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
-
-            <TextBox
-                x:Name="Input"
-                Grid.Row="0"
-                Margin="8"
-                PlaceholderText="Type a command or page number…"
-                TextChanged="Input_TextChanged"
-                KeyDown="Input_KeyDown" />
-
-            <ListView
-                x:Name="Results"
-                Grid.Row="1"
-                Margin="4,0,4,8"
-                SelectionMode="Single"
-                IsItemClickEnabled="True"
-                ItemClick="Results_ItemClick">
-                <ListView.ItemTemplate>
-                    <DataTemplate x:DataType="controls:PaletteCommand">
-                        <Grid ColumnSpacing="12">
+    <Grid MaxHeight="340">
+        <TextBlock x:Name="Empty" Text="No matching commands" Margin="12" Visibility="Collapsed" />
+        <ListView x:Name="Results" SelectionMode="Single" IsItemClickEnabled="True"
+                  AutomationProperties.Name="Commands" ItemClick="Results_ItemClick">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="controls:PaletteCommand">
+                    <StackPanel>
+                        <Border Visibility="{x:Bind HeaderVisibility}" BorderThickness="0,1,0,0"
+                                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Padding="0,6,0,2">
+                            <TextBlock Text="{x:Bind Group}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </Border>
+                        <Grid ColumnSpacing="10" MinHeight="36">
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{x:Bind Label}" TextTrimming="CharacterEllipsis" />
-                            <TextBlock
-                                Grid.Column="1"
-                                Text="{x:Bind Shortcut}"
-                                Style="{StaticResource CaptionTextBlockStyle}"
-                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                VerticalAlignment="Center" />
+                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="15" />
+                            <TextBlock Grid.Column="1" Text="{x:Bind Label}" FontWeight="SemiBold"
+                                       VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            <Border Grid.Column="2" Visibility="{x:Bind ShortcutVisibility}" VerticalAlignment="Center"
+                                    CornerRadius="4" Padding="6,2" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                <TextBlock Text="{x:Bind Shortcut}" Style="{StaticResource CaptionTextBlockStyle}" />
+                            </Border>
                         </Grid>
-                    </DataTemplate>
-                </ListView.ItemTemplate>
-            </ListView>
-        </Grid>
-    </Border>
+                    </StackPanel>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+    </Grid>
 </UserControl>

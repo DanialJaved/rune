@@ -72,7 +72,9 @@ public class SearchTests
         using var doc = PdfDocument.Open(CorpusPath("hello.pdf"));
 
         Assert.Empty(doc.SearchPage(0, "hello", matchCase: true, wholeWord: false));
-        Assert.Single(doc.SearchPage(0, "Hello", matchCase: true, wholeWord: false));
+        var hit = Assert.Single(doc.SearchPage(0, "Hello", matchCase: true, wholeWord: false));
+        Assert.Contains("Hello", hit.Excerpt);
+        Assert.StartsWith("Page 1 ", hit.DisplayText);
     }
 
     [Fact]

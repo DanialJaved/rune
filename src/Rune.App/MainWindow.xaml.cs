@@ -605,7 +605,7 @@ public sealed partial class MainWindow : Window
         Toolbar.Visibility = showDocument ? Visibility.Visible : Visibility.Collapsed;
         ZoomPill.Visibility = showDocument ? Visibility.Visible : Visibility.Collapsed;
         if (!hasTabs) Title = "Rune";
-        if (!showDocument) PopulateRecents();
+        if (!showDocument) { HideFindBar(); PopulateRecents(); }
         else RecentThumbs.ItemsSource = null;
         UpdateReadingPower();
     }
@@ -621,6 +621,7 @@ public sealed partial class MainWindow : Window
             _activeViewer.InkStrokeStarted -= Viewer_InkStrokeStarted;
         }
 
+        if (_activeViewer != CurrentView?.Viewer) HideFindBar();
         _activeViewer = CurrentView?.Viewer;
 
         if (_activeViewer is not null)
@@ -637,7 +638,7 @@ public sealed partial class MainWindow : Window
         }
 
         // Re-run any active search against the newly-focused document.
-        if (FindBar.Visibility == Visibility.Visible)
+        if (FindBar.Visibility == Visibility.Visible && !PaletteOpen)
         {
             RunSearch();
         }
@@ -1853,8 +1854,20 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- command palette
 
+    private void CommandsTab_Click(object sender, RoutedEventArgs e) => ShowPalette();
+    private void DocumentTab_Click(object sender, RoutedEventArgs e) => ShowFindBar();
+
     private void ShowPalette()
     {
+        bool alreadyOpen = FindBar.Visibility == Visibility.Visible;
+        ResetDocumentSearch();
+        FindBar.Visibility = Visibility.Visible;
+        CommandsTab.IsChecked = true;
+        DocumentTab.IsChecked = false;
+        DocumentTab.IsEnabled = !_showHome && CurrentView?.IsDocumentLoaded == true;
+        DocumentActions.Visibility = Visibility.Collapsed;
+        FindBox.PlaceholderText = "Search commands or enter a page number";
+
         var commands = new List<PaletteCommand>
         {
             new("Open file…", "Ctrl+O", () => OpenButton_Click(this, null!)),
@@ -1906,9 +1919,14 @@ public sealed partial class MainWindow : Window
                 new("Actual size", "Ctrl+1", () => viewer.SetZoom(1.0)),
                 new("Fit width", "Ctrl+2", () => SetFitMode(FitMode.FitWidth)),
                 new("Fit page", "Ctrl+0", () => SetFitMode(FitMode.FitPage)),
-                new("Single column", "", () => SetReadingLayout(ReadingLayout.Single)),
-                new("Facing pages", "", () => SetReadingLayout(ReadingLayout.Facing)),
-                new("Facing pages with separate cover", "", () => SetReadingLayout(ReadingLayout.FacingWithCover)),
+                new("Single page", "", () => SetReadingLayout(ReadingLayout.Single)),
+                new("Two pages", "", () => SetReadingLayout(ReadingLayout.Facing)),
+                new("Toggle continuous scrolling", "", () =>
+                {
+                    viewer.SetReadingLayout(viewer.LayoutMode, !viewer.Paged);
+                    UpdateFitToggles();
+                }),
+                new("Two pages with separate cover", "", () => SetReadingLayout(ReadingLayout.FacingWithCover)),
                 new("Rotate clockwise", "Ctrl+R", viewer.RotateClockwise),
                 new("Close tab", "Ctrl+W", CloseCurrentTab),
             ]);
@@ -1923,12 +1941,17 @@ public sealed partial class MainWindow : Window
         if (_palette is null)
         {
             _palette = new CommandPalette();
+            _palette.Dismiss += HideFindBar;
             PaletteHost.Children.Add(_palette);
         }
         _palette.Show(commands, pageNumber =>
             _activeViewer is { PageCount: > 0 } v && pageNumber >= 1 && pageNumber <= v.PageCount
                 ? new PaletteCommand($"Go to page {pageNumber}", "", () => v.GoToPage(pageNumber - 1, recordHistory: true))
                 : null);
+        if (!alreadyOpen) FindBox.Text = "";
+        _palette.Filter(FindBox.Text);
+        FindBox.Focus(FocusState.Programmatic);
+        FindBox.SelectAll();
     }
 
     // ---------------------------------------------------------------- drag & drop
@@ -2231,7 +2254,7 @@ public sealed partial class MainWindow : Window
             }
             else if (_palette is { IsOpen: true })
             {
-                _palette.Hide();
+                HideFindBar();
             }
             else if (IsToolOptionsOpen)
             {
@@ -2311,7 +2334,7 @@ public sealed partial class MainWindow : Window
         var accelerator = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
         accelerator.Invoked += (_, args) =>
         {
-            if (DialogHost.IsOpen || (PaletteOpen && key != VirtualKey.Escape)) return;
+            if (DialogHost.IsOpen || (PaletteOpen && key is not (VirtualKey.Escape or VirtualKey.F or VirtualKey.K))) return;
             if (Presenting)
             {
                 if (key is VirtualKey.Escape or VirtualKey.F11 or VirtualKey.L) ExitPresentation();
@@ -2558,9 +2581,16 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        bool opening = FindBar.Visibility != Visibility.Visible;
+        _palette?.Hide();
         FindBar.Visibility = Visibility.Visible;
+        CommandsTab.IsChecked = false;
+        DocumentTab.IsEnabled = true;
+        DocumentTab.IsChecked = true;
+        DocumentActions.Visibility = Visibility.Visible;
+        FindBox.PlaceholderText = "Find in document";
         // Prefill from the selection BEFORE SelectAll, so typing replaces it.
-        if (_activeViewer?.HasSelection == true)
+        if (opening && _activeViewer?.HasSelection == true)
         {
             FindBox.Text = _activeViewer.SelectedText.Split('\n')[0].Trim();
         }
@@ -2579,7 +2609,17 @@ public sealed partial class MainWindow : Window
             return;
         }
         FindBar.Visibility = Visibility.Collapsed;
+        if (PaletteOpen) FindBox.Text = "";
+        _palette?.Hide();
+        ResetDocumentSearch();
+    }
+
+    private void ResetDocumentSearch()
+    {
         _searchCts?.Cancel();
+        _searchCts = null;
+        DocumentResults.Visibility = Visibility.Collapsed;
+        DocumentResults.ItemsSource = null;
         _activeViewer?.ClearSearch();
         _searchHits = [];
         _activeHitIndex = -1;
@@ -2587,13 +2627,29 @@ public sealed partial class MainWindow : Window
     }
 
     private void FindClose_Click(object sender, RoutedEventArgs e) => HideFindBar();
-    private void FindBox_TextChanged(object sender, TextChangedEventArgs e) => RunSearch();
+    private void FindBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (FindBar.Visibility != Visibility.Visible) return;
+        if (PaletteOpen) _palette!.Filter(FindBox.Text);
+        else RunSearch();
+    }
+
+    private void DocumentResult_Click(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not SearchHit hit) return;
+        int index = _searchHits.IndexOf(hit);
+        if (index < 0) return;
+        _activeHitIndex = index;
+        _activeViewer?.HighlightHit(hit);
+        UpdateFindCount();
+    }
     private void MatchCase_Click(object sender, RoutedEventArgs e) => RunSearch();
     private void FindNext_Click(object sender, RoutedEventArgs e) => StepHit(+1);
     private void FindPrev_Click(object sender, RoutedEventArgs e) => StepHit(-1);
 
     private void FindBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (PaletteOpen) { _palette!.HandleKey(e); return; }
         if (e.Key == VirtualKey.Enter)
         {
             bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
@@ -2605,7 +2661,8 @@ public sealed partial class MainWindow : Window
 
     private async void RunSearch()
     {
-        _searchCts?.Cancel();
+        if (PaletteOpen || FindBar.Visibility != Visibility.Visible) return;
+        ResetDocumentSearch();
         var cts = new CancellationTokenSource();
         _searchCts = cts;
 
@@ -2613,7 +2670,8 @@ public sealed partial class MainWindow : Window
         var viewer = _activeViewer;
         var document = CurrentView?.Viewer.Document;
 
-        viewer?.ClearSearch();
+        var results = new System.Collections.ObjectModel.ObservableCollection<SearchHit>();
+        DocumentResults.ItemsSource = results;
         var collected = new List<SearchHit>();
         _searchHits = collected;
         _activeHitIndex = -1;
@@ -2636,11 +2694,13 @@ public sealed partial class MainWindow : Window
             await search.RunAsync(
                 onPageHits: hits => DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (_searchCts != cts)
+                    if (_searchCts != cts || viewer != _activeViewer || document != viewer.Document || cts.IsCancellationRequested)
                     {
                         return; // superseded by a newer query
                     }
                     collected.AddRange(hits);
+                    foreach (var hit in hits) results.Add(hit);
+                    if (results.Count > 0) DocumentResults.Visibility = Visibility.Visible;
                     viewer.SetSearchResults(collected);
                     if (_activeHitIndex < 0 && collected.Count > 0)
                     {
@@ -2681,6 +2741,11 @@ public sealed partial class MainWindow : Window
     private void UpdateFindCount()
     {
         int n = _searchHits.Count;
+        if (_activeHitIndex >= 0)
+        {
+            DocumentResults.SelectedIndex = _activeHitIndex;
+            if (DocumentResults.SelectedItem is { } selected) DocumentResults.ScrollIntoView(selected);
+        }
         FindCount.Text = n == 0 ? "" : $"{_activeHitIndex + 1} of {n}";
     }
 

@@ -421,13 +421,18 @@ public sealed partial class PdfDocument : IDisposable
             }
             try
             {
+                int totalChars = PdfiumNative.TextCountChars(textPage);
                 const int MaxHitsPerPage = 5000;
                 while (hits.Count < MaxHitsPerPage && PdfiumNative.TextFindNext(handle))
                 {
                     int idx = PdfiumNative.TextSchResultIndex(handle);
                     int len = PdfiumNative.TextSchCount(handle);
                     var rects = CollectRangeRects(textPage, page, w, h, idx, len);
-                    hits.Add(new SearchHit(pageIndex, idx, len, rects));
+                    int start = Math.Max(0, idx - 24);
+                    int count = Math.Min(88, totalChars - start);
+                    var excerpt = count > 0 ? PdfiumNative.TextGetText(textPage, start, count)
+                        .Replace('\r', ' ').Replace('\n', ' ').Trim() : "";
+                    hits.Add(new SearchHit(pageIndex, idx, len, rects) { Excerpt = excerpt });
                 }
             }
             finally
