@@ -147,7 +147,7 @@ public sealed partial class DocumentView : UserControl
         }
 
         Viewer.SetDocument(_document, restore is null ? null :
-            (restore.Zoom, restore.Rotation, restore.ScrollFraction, restore.LayoutMode, restore.PageIndex));
+            (restore.Zoom, restore.Rotation, restore.ScrollFraction, restore.LayoutMode, restore.PageIndex, restore.Paged));
         if (OpenSidebarOnLoad)
         {
             IsPaneOpen = true;
@@ -228,6 +228,7 @@ public sealed partial class DocumentView : UserControl
         int rotation = Viewer.ViewRotation;
         double fraction = Viewer.ScrollFraction;
         var layoutMode = Viewer.LayoutMode;
+        var paged = Viewer.Paged;
         int readingPage = Viewer.CurrentPage;
 
         Viewer.SetDocument(null);
@@ -253,7 +254,7 @@ public sealed partial class DocumentView : UserControl
             _document = await OpenWhileActiveAsync();
             if (_document is { } reopened)
             {
-                Viewer.SetDocument(reopened, (zoom, rotation, fraction, layoutMode, readingPage));
+                Viewer.SetDocument(reopened, (zoom, rotation, fraction, layoutMode, readingPage, paged));
                 PopulateThumbnails(reopened);
                 _ = PopulateOutlineAsync(reopened);
             }

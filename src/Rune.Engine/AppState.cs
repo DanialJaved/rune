@@ -20,6 +20,7 @@ public sealed class RecentFile
     public int PageIndex { get; set; }
     public double Zoom { get; set; }
     public int Rotation { get; set; }
+    public bool Paged { get; set; }
     public ReadingLayout LayoutMode { get; set; }
     public double ScrollFraction { get; set; }
 
@@ -195,7 +196,7 @@ public sealed class AppState
 
     /// <summary>Records/updates a file's position and moves it to the top of recents.</summary>
     public void Remember(string path, string displayName, int pageIndex, double zoom, int rotation, double scrollFraction,
-        ReadingLayout layoutMode = ReadingLayout.Single)
+        ReadingLayout layoutMode = ReadingLayout.Single, bool paged = false)
     {
         var existing = FindRecent(path);
         var savedKey = SavedBookmarks.Keys.FirstOrDefault(k => string.Equals(k, path, StringComparison.OrdinalIgnoreCase));
@@ -211,6 +212,7 @@ public sealed class AppState
             Zoom = zoom,
             Rotation = rotation,
             LayoutMode = layoutMode,
+            Paged = paged,
             ScrollFraction = scrollFraction,
             Bookmarks = existing?.Bookmarks ?? saved ?? [],
         });

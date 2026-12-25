@@ -458,7 +458,7 @@ public sealed partial class PdfViewer : UserControl
 
     /// <summary>Shows a document (ownership stays with the caller) or clears the view.</summary>
     public void SetDocument(PdfDocument? document,
-        (double Zoom, int Rotation, double Fraction, ReadingLayout Mode, int Page)? position = null)
+        (double Zoom, int Rotation, double Fraction, ReadingLayout Mode, int Page, bool Paged)? position = null)
     {
         ClearHighlight();
         // Commit any in-flight field edit before letting go of the old document.
@@ -485,7 +485,8 @@ public sealed partial class PdfViewer : UserControl
             : [.. Enumerable.Range(0, document.PageCount).Select(document.GetPageSize)];
         _rotation = 0;
         LayoutMode = position?.Mode ?? ReadingLayout.Single;
-        _currentPage = 0;
+        Paged = position?.Paged ?? false;
+        _currentPage = Paged ? Math.Clamp(position?.Page ?? 0, 0, Math.Max(0, _pageSizes.Length - 1)) : 0;
         _fitMode = FitMode.FitWidth;
 
         _back.Clear();
@@ -528,7 +529,7 @@ public sealed partial class PdfViewer : UserControl
         Canvas.Invalidate();
         UpdateDesiredTiles();
         PrefetchVisiblePageData(); // ChangeView(0,0) on a fresh doc fires no ViewChanged
-        CurrentPageChanged?.Invoke(this, 0);
+        CurrentPageChanged?.Invoke(this, _currentPage);
         HistoryChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -680,9 +681,11 @@ public sealed partial class PdfViewer : UserControl
 
     public ReadingLayout LayoutMode { get; private set; }
 
-    public void SetReadingLayout(ReadingLayout mode)
+    public bool Paged { get; private set; }
+
+    public void SetReadingLayout(ReadingLayout mode, bool? paged = null)
     {
-        if (_layout is null || mode == LayoutMode || _layout.PageCount == 0) return;
+        if (_layout is null || (mode == LayoutMode && (paged ?? Paged) == Paged) || _layout.PageCount == 0) return;
         var page = _currentPage;
         var rect = _layout.GetPageRect(page);
         var center = new Point(ViewportW / 2, ViewportH * 0.4);
@@ -691,6 +694,8 @@ public sealed partial class PdfViewer : UserControl
             (Scroller.VerticalOffset + center.Y - rect.Y) / _zoom);
 
         _navigationVersion++;
+        ClearObjectSelection();
+        Paged = paged ?? Paged;
         LayoutMode = mode;
         if (_fitMode == FitMode.None) RebuildLayout();
         else ApplyFitMode();
@@ -717,12 +722,12 @@ public sealed partial class PdfViewer : UserControl
             Math.Clamp(_currentPage, 0, _pageSizes.Length - 1), _rotation, LayoutMode);
 
         // Keep later spreads within the viewport even when fitting a lone cover.
-        if (_fitMode == FitMode.FitPage && LayoutMode != ReadingLayout.Single)
+        if (!Paged && _fitMode == FitMode.FitPage && LayoutMode != ReadingLayout.Single)
             pageW = PageLayout.WidestRow(_pageSizes, _rotation, LayoutMode);
 
         double zoom = _fitMode switch
         {
-            FitMode.FitWidth => ViewportW / (PageLayout.WidestRow(_pageSizes, _rotation, LayoutMode) + padding),
+            FitMode.FitWidth => ViewportW / ((Paged ? pageW : PageLayout.WidestRow(_pageSizes, _rotation, LayoutMode)) + padding),
             FitMode.FitPage => Math.Min(ViewportW / (pageW + padding), ViewportH / (pageH + padding)),
             _ => _zoom,
         };
@@ -785,6 +790,39 @@ public sealed partial class PdfViewer : UserControl
 
     // ---------------------------------------------------------------- navigation
 
+    private void EnsureSpread(int page)
+    {
+        if (!Paged || _layout is null || _layout.ContainsPage(page)) return;
+        ClearObjectSelection();
+        ClearSelectionState();
+        _layout = null;
+        SetCurrentPage(page);
+        if (_fitMode == FitMode.None) RebuildLayout();
+        else ApplyFitMode();
+        Scroller.UpdateLayout();
+        UpdateDesiredTiles();
+        PrefetchVisiblePageData();
+    }
+
+    public void StepPage(int direction)
+    {
+        if (!Paged || _layout is null) { GoToPage(_currentPage + direction); return; }
+        var target = _layout.AdjacentSpread(direction);
+        if (!_layout.ContainsPage(target)) GoToPage(target);
+    }
+
+    private bool TurnAtEdge(int direction)
+    {
+        if (!Paged || _layout is null ||
+            (direction < 0 ? Scroller.VerticalOffset > 1 : Scroller.VerticalOffset < Scroller.ScrollableHeight - 1))
+            return false;
+        var before = _layout;
+        StepPage(direction);
+        if (direction < 0 && before != _layout)
+            Scroller.ChangeView(null, Scroller.ScrollableHeight, null, true);
+        return true;
+    }
+
     /// <summary>Scrolls to a page. Prev/next paging passes recordHistory:false; jumps pass true.</summary>
     public void GoToPage(int pageIndex, bool recordHistory = false)
     {
@@ -798,6 +836,8 @@ public sealed partial class PdfViewer : UserControl
             PushHistory();
         }
         pageIndex = Math.Clamp(pageIndex, 0, _document.PageCount - 1);
+        EnsureSpread(pageIndex);
+        if (_layout is null) return;
         var rect = _layout.GetPageRect(pageIndex);
         double? x = null;
         if (LayoutMode != ReadingLayout.Single)
@@ -811,11 +851,11 @@ public sealed partial class PdfViewer : UserControl
 
     /// <summary>Smooth line-scroll for keyboard navigation (vim j/k).</summary>
     public void ScrollByLines(int lines)
-        => Scroller.ChangeView(null, Scroller.VerticalOffset + lines * 60, null);
+        { if (!TurnAtEdge(Math.Sign(lines))) Scroller.ChangeView(null, Scroller.VerticalOffset + lines * 60, null); }
 
     /// <summary>Scroll by a fraction of the viewport height (Space / Shift+Space).</summary>
     public void ScrollByViewport(double fraction)
-        => Scroller.ChangeView(null, Scroller.VerticalOffset + ViewportH * fraction, null);
+        { if (!TurnAtEdge(Math.Sign(fraction))) Scroller.ChangeView(null, Scroller.VerticalOffset + ViewportH * fraction, null); }
 
     public void ScrollHorizontally(int steps)
         => Scroller.ChangeView(Scroller.HorizontalOffset + steps * 60, null, null);
@@ -830,6 +870,7 @@ public sealed partial class PdfViewer : UserControl
     private void RestoreHistory(PageAnchor anchor)
     {
         if (_layout is null || _layout.PageCount == 0) return;
+        EnsureSpread(Math.Clamp(anchor.PageIndex, 0, _layout.PageCount - 1));
         SetCurrentPage(Math.Clamp(anchor.PageIndex, 0, _layout.PageCount - 1));
         ScrollToAnchor(anchor, new Point(0, 0));
     }
@@ -876,7 +917,7 @@ public sealed partial class PdfViewer : UserControl
         }
 
         if (!_rebasingZoom) UpdatePinchLimits();
-        _layout = new PageLayout(_pageSizes, _zoom, _rotation, ViewportW, ViewportH, LayoutMode);
+        _layout = new PageLayout(_pageSizes, _zoom, _rotation, ViewportW, ViewportH, LayoutMode, Paged ? _currentPage : null);
         Canvas.Width = _layout.TotalWidth;
         Canvas.Height = _layout.TotalHeight;
         // Pages just moved (re-centered / re-scaled). Without this, whatever the
@@ -1069,7 +1110,7 @@ public sealed partial class PdfViewer : UserControl
         if (LayoutMode != ReadingLayout.Single && _layout.PageCount > 0)
         {
             var left = _layout.GetPageRect(page);
-            if (page + 1 < _layout.PageCount && _layout.GetPageRect(page + 1).Y == left.Y)
+            if (_layout.ContainsPage(page + 1) && _layout.GetPageRect(page + 1).Y == left.Y)
             {
                 var right = _layout.GetPageRect(page + 1);
                 if (left.Right <= Scroller.HorizontalOffset ||
@@ -1117,6 +1158,12 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
 
+        if (!ctrl && !point.Properties.IsHorizontalMouseWheel && Paged &&
+            TurnAtEdge(-Math.Sign(point.Properties.MouseWheelDelta)))
+        {
+            e.Handled = true;
+            return;
+        }
         if (!ctrl || _layout is null)
         {
             return; // plain wheel: let it bubble to the ScrollViewer and scroll
@@ -1340,7 +1387,7 @@ public sealed partial class PdfViewer : UserControl
             preview.Bitmap.Dispose();
         }
 
-        if (_layout is not null)
+        if (_layout?.ContainsPage(pageIndex) == true)
         {
             var rect = _layout.GetPageRect(pageIndex);
             Canvas.Invalidate(new Rect(rect.X, rect.Y, rect.Width, rect.Height));
@@ -2492,6 +2539,7 @@ public sealed partial class PdfViewer : UserControl
     /// <summary>Emphasizes one hit and scrolls it into view.</summary>
     public void HighlightHit(SearchHit hit)
     {
+        EnsureSpread(hit.PageIndex);
         _activeHit = hit;
         if (_layout is not null && hit.Rects.Count > 0)
         {
@@ -3086,6 +3134,7 @@ public sealed partial class PdfViewer : UserControl
             InsertTile(request.Key, canvasBitmap);
         }
 
+        if (!_layout.ContainsPage(request.Key.PageIndex)) return;
         // Repaint just this tile's area.
         double rs = DisplayScale;
         var (pxWidth, pxHeight) = _document.GetPagePixelSize(request.Key.PageIndex, RenderScale, _rotation);

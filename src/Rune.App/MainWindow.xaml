@@ -134,9 +134,9 @@
                 AutomationProperties.Name="Fit width" ToolTipService.ToolTip="Fit to width (Ctrl+2)">
                 <FontIcon Glyph="&#xE9A6;" FontSize="{StaticResource IconGlyphSize}" />
             </ToggleButton>
+            <StackPanel Grid.Column="4" Orientation="Horizontal">
             <ToggleButton
                 x:Name="FitPageButton"
-                Grid.Column="4"
                 Style="{StaticResource IconToggleButtonStyle}"
                 Click="FitPageButton_Click"
                 IsEnabled="False"
@@ -147,6 +147,23 @@
                     </FontIcon.RenderTransform>
                 </FontIcon>
             </ToggleButton>
+            <Button x:Name="LayoutButton" Style="{StaticResource IconButtonStyle}" IsEnabled="False"
+                    AutomationProperties.Name="Page layout" ToolTipService.ToolTip="Page layout">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                    <Rectangle Width="10" Height="15" RadiusX="1" RadiusY="1" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorPrimaryBrush}" />
+                    <Rectangle x:Name="SecondSheet" Visibility="Collapsed" Width="10" Height="15" RadiusX="1" RadiusY="1" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorPrimaryBrush}" />
+                </StackPanel>
+                <Button.Flyout>
+                    <MenuFlyout>
+                        <ToggleMenuFlyoutItem x:Name="SingleItem" Text="Single page" Click="Single_Click" />
+                        <ToggleMenuFlyoutItem x:Name="FacingItem" Text="Two pages" Click="Facing_Click" />
+                        <MenuFlyoutSeparator />
+                        <ToggleMenuFlyoutItem x:Name="ContinuousItem" Text="Continuous scrolling" Click="Continuous_Click" />
+                        <ToggleMenuFlyoutItem x:Name="CoverItem" Text="Show cover separately" Click="Cover_Click" />
+                    </MenuFlyout>
+                </Button.Flyout>
+            </Button>
+            </StackPanel>
             <Button
                 x:Name="RotateLeftButton"
                 Grid.Column="5"
@@ -512,7 +529,7 @@
                         Padding="6,0"
                         CornerRadius="20"
                         IsEnabled="False"
-                        AutomationProperties.Name="Zoom level" ToolTipService.ToolTip="Zoom and page layout">
+                        AutomationProperties.Name="Zoom level" ToolTipService.ToolTip="Zoom level">
                         <TextBlock x:Name="ZoomLabel" Text="100%" Style="{StaticResource CaptionTextBlockStyle}" />
                         <Button.Flyout>
                             <MenuFlyout Placement="Top">
@@ -523,9 +540,7 @@
                                 <MenuFlyoutSeparator />
                                 <ToggleMenuFlyoutItem x:Name="FitWidthItem" Text="Fit width" Click="FitWidthButton_Click" KeyboardAcceleratorTextOverride="Ctrl+2" />
                                 <ToggleMenuFlyoutItem x:Name="FitPageItem" Text="Fit page" Click="FitPageButton_Click" KeyboardAcceleratorTextOverride="Ctrl+0" />
-                                <MenuFlyoutSeparator />
-                                <ToggleMenuFlyoutItem x:Name="FacingItem" Text="Facing pages" Click="Facing_Click" />
-                                <ToggleMenuFlyoutItem x:Name="CoverItem" Text="Show cover separately" Click="Cover_Click" />
+
                             </MenuFlyout>
                         </Button.Flyout>
                     </Button>

@@ -299,7 +299,7 @@ public sealed partial class MainWindow : Window
         }
         var viewer = view.Viewer;
         _state.Remember(view.FilePath, view.DisplayName,
-            viewer.CurrentPage, viewer.Zoom, viewer.ViewRotation, viewer.ScrollFraction, viewer.LayoutMode);
+            viewer.CurrentPage, viewer.Zoom, viewer.ViewRotation, viewer.ScrollFraction, viewer.LayoutMode, viewer.Paged);
         // The open view owns the truth about bookmarks while it lives.
         if (_state.FindRecent(view.FilePath) is { } entry)
         {
@@ -397,6 +397,7 @@ public sealed partial class MainWindow : Window
             {
                 Path = path, Zoom = zoom, Rotation = restore?.Rotation ?? 0,
                 LayoutMode = restore?.LayoutMode ?? ReadingLayout.Single,
+                Paged = restore?.Paged ?? false,
                 PageIndex = restore?.PageIndex ?? 0,
                 ScrollFraction = restore?.ScrollFraction ?? 0
             };
@@ -668,7 +669,7 @@ public sealed partial class MainWindow : Window
                  {
                      SidebarButton, PageBox, FindButton, NightButton,
                      ZoomInButton, ZoomOutButton, ZoomLabelButton,
-                     FitWidthButton, FitPageButton, RotateLeftButton, RotateRightButton,
+                     FitWidthButton, FitPageButton, LayoutButton, RotateLeftButton, RotateRightButton,
                      // The annotation cluster. A tool button left out of this
                      // list stays permanently greyed out — nothing else enables it.
                      PenToolButton, HighlighterToolButton, NoteToolButton,
@@ -838,8 +839,16 @@ public sealed partial class MainWindow : Window
     private void ZoomOutButton_Click(object sender, RoutedEventArgs e) => _activeViewer?.ZoomOut();
     private void RotateButton_Click(object sender, RoutedEventArgs e) => _activeViewer?.RotateClockwise();
     private void RotateLeftButton_Click(object sender, RoutedEventArgs e) => _activeViewer?.RotateCounterClockwise();
+    private void Single_Click(object sender, RoutedEventArgs e) => SetReadingLayout(ReadingLayout.Single);
+
+    private void Continuous_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeViewer is { } viewer) viewer.SetReadingLayout(viewer.LayoutMode, !ContinuousItem.IsChecked);
+        UpdateFitToggles();
+    }
+
     private void Facing_Click(object sender, RoutedEventArgs e)
-        => SetReadingLayout(FacingItem.IsChecked ? ReadingLayout.Facing : ReadingLayout.Single);
+        => SetReadingLayout(CoverItem.IsChecked ? ReadingLayout.FacingWithCover : ReadingLayout.Facing);
 
     private void Cover_Click(object sender, RoutedEventArgs e)
         => SetReadingLayout(CoverItem.IsChecked ? ReadingLayout.FacingWithCover : ReadingLayout.Facing);
@@ -976,6 +985,9 @@ public sealed partial class MainWindow : Window
         bool fitWidth = _activeViewer?.FitMode == FitMode.FitWidth;
         bool fitPage = _activeViewer?.FitMode == FitMode.FitPage;
         FacingItem.IsChecked = _activeViewer?.LayoutMode is ReadingLayout.Facing or ReadingLayout.FacingWithCover;
+        SingleItem.IsChecked = !FacingItem.IsChecked;
+        ContinuousItem.IsChecked = _activeViewer?.Paged != true;
+        SecondSheet.Visibility = FacingItem.IsChecked ? Visibility.Visible : Visibility.Collapsed;
         CoverItem.IsEnabled = FacingItem.IsChecked;
         CoverItem.IsChecked = _activeViewer?.LayoutMode == ReadingLayout.FacingWithCover;
         FitWidthButton.IsChecked = fitWidth;
@@ -1885,8 +1897,8 @@ public sealed partial class MainWindow : Window
                 new("Bookmark this page", "Ctrl+B", ToggleBookmark),
                 new("Undo", "Ctrl+Z", () => _ = CurrentView?.UndoAsync()),
                 new("Redo", "Ctrl+Y", () => _ = CurrentView?.RedoAsync()),
-                new("Next page", "", () => viewer.GoToPage(viewer.CurrentPage + 1)),
-                new("Previous page", "", () => viewer.GoToPage(viewer.CurrentPage - 1)),
+                new("Next page", "", () => viewer.StepPage(+1)),
+                new("Previous page", "", () => viewer.StepPage(-1)),
                 new("First page", "gg", () => viewer.GoToPage(0, recordHistory: true)),
                 new("Last page", "G", () => viewer.GoToPage(viewer.PageCount - 1, recordHistory: true)),
                 new("Zoom in", "Ctrl++", viewer.ZoomIn),
@@ -2393,11 +2405,11 @@ public sealed partial class MainWindow : Window
                 }
                 else if (!shift)
                 {
-                    _activeViewer.GoToPage(_activeViewer.CurrentPage + 1);
+                    _activeViewer.StepPage(+1);
                 }
                 break;
             case VirtualKey.P:
-                _activeViewer.GoToPage(_activeViewer.CurrentPage - 1);
+                _activeViewer.StepPage(-1);
                 break;
             case VirtualKey.G when shift:
                 _activeViewer.GoToPage(_activeViewer.PageCount - 1, recordHistory: true);
@@ -2482,7 +2494,8 @@ public sealed partial class MainWindow : Window
         if ((ctrl || shift) && e.Key is VirtualKey.PageUp or VirtualKey.PageDown)
         {
             int delta = (e.Key == VirtualKey.PageUp ? -1 : 1) * (shift ? 10 : 1);
-            _activeViewer.GoToPage(_activeViewer.CurrentPage + delta, recordHistory: shift);
+            if (shift) _activeViewer.GoToPage(_activeViewer.CurrentPage + delta, recordHistory: true);
+            else _activeViewer.StepPage(delta);
             e.Handled = true;
             return;
         }
@@ -2496,10 +2509,10 @@ public sealed partial class MainWindow : Window
                 _activeViewer.ScrollByLines(+3);
                 break;
             case VirtualKey.Left:
-                _activeViewer.GoToPage(_activeViewer.CurrentPage - 1);
+                _activeViewer.StepPage(-1);
                 break;
             case VirtualKey.Right:
-                _activeViewer.GoToPage(_activeViewer.CurrentPage + 1);
+                _activeViewer.StepPage(+1);
                 break;
             case VirtualKey.PageUp:
                 _activeViewer.ScrollByViewport(-0.9);

@@ -7,6 +7,32 @@ public class FacingLayoutTests
     private static readonly (float Width, float Height)[] Sizes =
         [(100, 200), (150, 100), (120, 300), (50, 80)];
 
+    [Theory]
+    [InlineData(0, 0, 0, 0, 1)]
+    [InlineData(2, 1, 2, 0, 3)]
+    [InlineData(3, 3, 4, 1, 5)]
+    [InlineData(5, 5, 5, 3, 5)]
+    public void PagedCoverExposesJustOneSpread(int page, int first, int last, int previous, int next)
+    {
+        var layout = new PageLayout([.. Sizes, (130, 180), (200, 150)], 1.25, 1, 900, 600,
+            ReadingLayout.FacingWithCover, page);
+        Assert.Equal((first, last), layout.PagesInVerticalRange(-100, 1000));
+        Assert.Equal(previous, layout.AdjacentSpread(-1));
+        Assert.Equal(next, layout.AdjacentSpread(1));
+        Assert.Equal(first, layout.PageAt(0));
+        Assert.Equal(last, layout.PageAt(layout.GetPageRect(last).X + 3, 200));
+        Assert.Equal(600, layout.TotalHeight);
+    }
+
+    [Fact]
+    public void PagedSingleIgnoresOtherWidths()
+    {
+        var layout = new PageLayout(Sizes, 1, 0, activePage: 3);
+        Assert.Equal(98, layout.TotalWidth);
+        Assert.Equal((3, 3), layout.PagesInVerticalRange(0, 500));
+        Assert.Equal(2, layout.AdjacentSpread(-1));
+    }
+
     [Fact]
     public void RowsUseTallestPageAndIncludeBothPagesWhenRepainting()
     {

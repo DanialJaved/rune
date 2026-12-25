@@ -3,7 +3,7 @@ namespace Rune.Engine;
 public enum ReadingLayout { Single, Facing, FacingWithCover }
 
 /// <summary>
-/// Immutable continuous row layout of all pages at a given zoom and rotation:
+/// Immutable row layout of all pages or one active spread at a given zoom and rotation:
 /// each page's rectangle in document space (DIPs), centered horizontally.
 /// Rebuilt whenever zoom or rotation changes — construction is O(pages) and
 /// allocation-light, so that's fine even for huge documents.
@@ -15,6 +15,16 @@ public sealed class PageLayout
     public const double Margin = 24;
 
     private readonly DipRect[] _pageRects;
+
+    public int FirstPage { get; }
+    public int LastPage { get; }
+    public bool ContainsPage(int index) => index >= FirstPage && index <= LastPage;
+
+    public int AdjacentSpread(int direction)
+    {
+        int next = direction > 0 ? LastPage + 1 : FirstPage - 1;
+        return next < 0 || next >= PageCount ? FirstPage : RowStart(next, Mode);
+    }
 
     public ReadingLayout Mode { get; }
     public double Zoom { get; }
@@ -30,7 +40,7 @@ public sealed class PageLayout
     /// <param name="minViewportHeight">Pages are centered within at least this height, so the canvas always fills the viewport.</param>
     /// <param name="mode">Page grouping for continuous scrolling.</param>
     public PageLayout(IReadOnlyList<(float Width, float Height)> pageSizesPoints, double zoom, int rotation, double minViewportWidth = 0, double minViewportHeight = 0,
-        ReadingLayout mode = ReadingLayout.Single)
+        ReadingLayout mode = ReadingLayout.Single, int? activePage = null)
     {
         Mode = mode;
         Zoom = zoom;
@@ -40,10 +50,16 @@ public sealed class PageLayout
 
         double margin = Margin * zoom;
         double gap = PageGap * zoom;
-        TotalWidth = Math.Max(WidestRow(pageSizesPoints, Rotation, mode) * zoom + 2 * margin, minViewportWidth);
+        // Keep document indices stable for the renderer, history, links and search.
+        bool paged = activePage.HasValue && PageCount > 0;
+        FirstPage = paged ? RowStart(Math.Clamp(activePage.GetValueOrDefault(), 0, PageCount - 1), mode) : 0;
+        var spread = paged ? MeasureRow(pageSizesPoints, FirstPage, Rotation, mode) : default;
+        LastPage = paged ? spread.Last : PageCount - 1;
+        var width = paged ? spread.Width : WidestRow(pageSizesPoints, Rotation, mode);
+        TotalWidth = Math.Max(width * zoom + 2 * margin, minViewportWidth);
 
         double y = margin;
-        for (int i = 0; i < PageCount;)
+        for (int i = FirstPage; i <= LastPage;)
         {
             var row = MeasureRow(pageSizesPoints, i, Rotation, mode);
             double x = (TotalWidth - row.Width * zoom) / 2;
@@ -64,7 +80,7 @@ public sealed class PageLayout
         double shift = (TotalHeight - contentHeight) / 2;
         if (shift > 0)
         {
-            for (int i = 0; i < _pageRects.Length; i++)
+            for (int i = FirstPage; i <= LastPage; i++)
             {
                 var r = _pageRects[i];
                 _pageRects[i] = new DipRect(r.X, r.Y + shift, r.Width, r.Height);
@@ -120,11 +136,11 @@ public sealed class PageLayout
         int end = first + 1 < PageCount && RowStart(first + 1, Mode) == first ? first + 1 : first;
         if (Math.Max(_pageRects[first].Bottom, _pageRects[end].Bottom) <= top)
             first = end + 1;
-        if (first >= PageCount || _pageRects[first].Y >= bottom)
+        if (first > LastPage || _pageRects[first].Y >= bottom)
             return (0, -1);
 
         int last = first;
-        while (last + 1 < _pageRects.Length && _pageRects[last + 1].Y < bottom)
+        while (last < LastPage && _pageRects[last + 1].Y < bottom)
         {
             last++;
         }
@@ -134,7 +150,7 @@ public sealed class PageLayout
     /// <summary>First page of the row at y. Gaps belong to the preceding row.</summary>
     public int PageAt(double y)
     {
-        int lo = 0, hi = PageCount - 1;
+        int lo = FirstPage, hi = LastPage;
         while (lo < hi)
         {
             int mid = (lo + hi) / 2;
