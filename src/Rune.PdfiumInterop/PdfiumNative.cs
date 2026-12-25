@@ -140,6 +140,9 @@ public static class PdfiumNative
         return NativeMethods.FPDFAnnot_AppendAttachmentPoints(annot, ref quad) != 0;
     }
 
+    public static bool ClearNormalAppearance(IntPtr annot)
+        => NativeMethods.FPDFAnnot_SetAP(annot, 0, null) != 0;
+
     public static bool SetAnnotColor(IntPtr annot, byte r, byte g, byte b, byte a)
         => NativeMethods.FPDFAnnot_SetColor(annot, 0, r, g, b, a) != 0;
 

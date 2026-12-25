@@ -110,6 +110,7 @@ public sealed partial class PdfDocument
 
                     PdfiumNative.SetAnnotRect(annot, minL, minB, maxR, maxT);
                     PdfiumNative.SetAnnotColor(annot, r, g, b, a);
+                    if (kind == MarkupKind.Highlight) RememberHighlightColor(annot, (r, g, b, a));
                     PdfiumNative.SetAnnotPrintFlag(annot);
                 }
                 finally
@@ -413,7 +414,9 @@ public sealed partial class PdfDocument
                     }
 
                     PdfiumNative.GetAnnotRect(annot, out float l, out float t, out float r, out float b);
-                    PdfiumNative.GetAnnotColor(annot, out byte cr, out byte cg, out byte cb, out byte ca);
+                    if (!PdfiumNative.GetAnnotColor(annot, out byte cr, out byte cg, out byte cb, out byte ca)
+                        && subtype == PdfiumNative.AnnotHighlight && SavedHighlightColor(annot) is { } saved)
+                        (cr, cg, cb, ca) = saved;
 
                     var quads = new List<(float L, float B, float R, float T)>();
                     if (isMarkup)
@@ -563,6 +566,7 @@ public sealed partial class PdfDocument
                     }
 
                     PdfiumNative.SetAnnotColor(annot, spec.Color.R, spec.Color.G, spec.Color.B, spec.Color.A);
+                    if (spec.Subtype == PdfiumNative.AnnotHighlight) RememberHighlightColor(annot, spec.Color);
                     if (spec.BorderWidth > 0)
                     {
                         PdfiumNative.SetAnnotBorderWidth(annot, spec.BorderWidth);

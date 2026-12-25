@@ -6,6 +6,21 @@ public sealed record HighlightHit(int Page, int Index, AnnotationSpec Spec, Text
 
 public sealed partial class PdfDocument
 {
+    // PDFium generates a normal appearance on first render. Its color API then
+    // refuses reads and writes. Keep the source RGBA for highlights we can regenerate.
+    private const string HighlightColorKey = "RuneHighlightRGBA";
+
+    private static void RememberHighlightColor(IntPtr annot, (byte R, byte G, byte B, byte A) color)
+        => PdfiumNative.SetAnnotString(annot, HighlightColorKey, $"{color.R:X2}{color.G:X2}{color.B:X2}{color.A:X2}");
+
+    private static (byte R, byte G, byte B, byte A)? SavedHighlightColor(IntPtr annot)
+    {
+        string hex = PdfiumNative.GetAnnotString(annot, HighlightColorKey);
+        return hex.Length == 8 && uint.TryParse(hex, System.Globalization.NumberStyles.HexNumber,
+            System.Globalization.CultureInfo.InvariantCulture, out uint rgba)
+            ? ((byte)(rgba >> 24), (byte)(rgba >> 16), (byte)(rgba >> 8), (byte)rgba) : null;
+    }
+
     // Match individual marked lines, never the white space inside a multiline bounding box.
     public HighlightHit? FindHighlight(int pageIndex, double x, double y)
     {
@@ -34,7 +49,8 @@ public sealed partial class PdfDocument
                     if (annot == IntPtr.Zero) continue;
                     try
                     {
-                        bool editable = PdfiumNative.GetAnnotColor(annot, out _, out _, out _, out _);
+                        bool editable = SavedHighlightColor(annot) != null ||
+                            PdfiumNative.GetAnnotColor(annot, out _, out _, out _, out _);
                         return new(pageIndex, a.Index, spec, lines, editable);
                     }
                     finally { PdfiumNative.CloseAnnot(annot); }
@@ -67,7 +83,9 @@ public sealed partial class PdfDocument
                 if (annot == IntPtr.Zero) return false;
                 try
                 {
+                    if (SavedHighlightColor(annot) != null && !PdfiumNative.ClearNormalAppearance(annot)) return false;
                     if (!PdfiumNative.SetAnnotColor(annot, value.R, value.G, value.B, value.A)) return false;
+                    RememberHighlightColor(annot, value);
                     IsDirty = true;
                     return true;
                 }
