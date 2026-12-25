@@ -61,5 +61,14 @@
             LostFocus="TextEditor_LostFocus"
             KeyDown="TextEditor_KeyDown"
             SizeChanged="TextEditor_SizeChanged" />
+        <InfoBar x:Name="DraftWarning" Severity="Error" IsClosable="False"
+                 Title="Couldn’t add text to this PDF" VerticalAlignment="Bottom"
+                 HorizontalAlignment="Center" Margin="12,12,12,72" MaxWidth="540">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Content="Retry" Click="RetryDraft_Click" />
+                <Button Content="Copy text" Click="CopyDraft_Click" />
+                <Button Content="Discard" Click="DiscardDraft_Click" />
+            </StackPanel>
+        </InfoBar>
     </Grid>
 </UserControl>

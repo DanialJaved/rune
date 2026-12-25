@@ -1,7 +1,9 @@
 namespace Rune.Engine;
 
+public enum ReadingLayout { Single, Facing, FacingWithCover }
+
 /// <summary>
-/// Immutable vertical-stack layout of all pages at a given zoom and rotation:
+/// Immutable continuous row layout of all pages at a given zoom and rotation:
 /// each page's rectangle in document space (DIPs), centered horizontally.
 /// Rebuilt whenever zoom or rotation changes — construction is O(pages) and
 /// allocation-light, so that's fine even for huge documents.
@@ -14,6 +16,7 @@ public sealed class PageLayout
 
     private readonly DipRect[] _pageRects;
 
+    public ReadingLayout Mode { get; }
     public double Zoom { get; }
     public int Rotation { get; }
     public double TotalWidth { get; }
@@ -25,29 +28,32 @@ public sealed class PageLayout
     /// <param name="rotation">View rotation in quarter turns clockwise (0–3).</param>
     /// <param name="minViewportWidth">Pages are centered within at least this width.</param>
     /// <param name="minViewportHeight">Pages are centered within at least this height, so the canvas always fills the viewport.</param>
-    public PageLayout(IReadOnlyList<(float Width, float Height)> pageSizesPoints, double zoom, int rotation, double minViewportWidth = 0, double minViewportHeight = 0)
+    /// <param name="mode">Page grouping for continuous scrolling.</param>
+    public PageLayout(IReadOnlyList<(float Width, float Height)> pageSizesPoints, double zoom, int rotation, double minViewportWidth = 0, double minViewportHeight = 0,
+        ReadingLayout mode = ReadingLayout.Single)
     {
+        Mode = mode;
         Zoom = zoom;
         Rotation = ((rotation % 4) + 4) % 4;
 
         _pageRects = new DipRect[pageSizesPoints.Count];
 
-        double maxWidth = 0;
-        for (int i = 0; i < pageSizesPoints.Count; i++)
-        {
-            maxWidth = Math.Max(maxWidth, RotatedWidth(pageSizesPoints[i]) * zoom);
-        }
         double margin = Margin * zoom;
         double gap = PageGap * zoom;
-        TotalWidth = Math.Max(maxWidth + 2 * margin, minViewportWidth);
+        TotalWidth = Math.Max(WidestRow(pageSizesPoints, Rotation, mode) * zoom + 2 * margin, minViewportWidth);
 
         double y = margin;
-        for (int i = 0; i < pageSizesPoints.Count; i++)
+        for (int i = 0; i < PageCount;)
         {
-            double width = RotatedWidth(pageSizesPoints[i]) * zoom;
-            double height = RotatedHeight(pageSizesPoints[i]) * zoom;
-            _pageRects[i] = new DipRect((TotalWidth - width) / 2, y, width, height);
-            y += height + gap;
+            var row = MeasureRow(pageSizesPoints, i, Rotation, mode);
+            double x = (TotalWidth - row.Width * zoom) / 2;
+            for (; i <= row.Last; i++)
+            {
+                var size = Rotated(pageSizesPoints[i], Rotation);
+                _pageRects[i] = new DipRect(x, y, size.Width * zoom, size.Height * zoom);
+                x += size.Width * zoom + gap;
+            }
+            y += row.Height * zoom + gap;
         }
         double contentHeight = pageSizesPoints.Count > 0 ? y - gap + margin : 2 * margin;
 
@@ -66,12 +72,43 @@ public sealed class PageLayout
         }
     }
 
-    private double RotatedWidth((float Width, float Height) size) => Rotation % 2 == 0 ? size.Width : size.Height;
-    private double RotatedHeight((float Width, float Height) size) => Rotation % 2 == 0 ? size.Height : size.Width;
+    private static (double Width, double Height) Rotated((float Width, float Height) size, int rotation)
+        => rotation % 2 == 0 ? (size.Width, size.Height) : (size.Height, size.Width);
+
+    private static int RowStart(int page, ReadingLayout mode) => mode switch
+    {
+        ReadingLayout.Facing => page - page % 2,
+        ReadingLayout.FacingWithCover when page > 0 => page - (page - 1) % 2,
+        _ => page,
+    };
+
+    public static (double Width, double Height, int Last) MeasureRow(
+        IReadOnlyList<(float Width, float Height)> sizes, int page, int rotation, ReadingLayout mode)
+    {
+        int first = RowStart(page, mode);
+        var left = Rotated(sizes[first], rotation);
+        if (first + 1 >= sizes.Count || RowStart(first + 1, mode) != first)
+            return (left.Width, left.Height, first);
+
+        var right = Rotated(sizes[first + 1], rotation);
+        return (left.Width + PageGap + right.Width, Math.Max(left.Height, right.Height), first + 1);
+    }
+
+    public static double WidestRow(IReadOnlyList<(float Width, float Height)> sizes, int rotation, ReadingLayout mode)
+    {
+        double width = 0;
+        for (int i = 0; i < sizes.Count;)
+        {
+            var row = MeasureRow(sizes, i, rotation, mode);
+            width = Math.Max(width, row.Width);
+            i = row.Last + 1;
+        }
+        return width;
+    }
 
     public DipRect GetPageRect(int pageIndex) => _pageRects[pageIndex];
 
-    /// <summary>Pages whose rects intersect the vertical span [top, bottom). Binary search — O(log n).</summary>
+    /// <summary>Pages in rows intersecting the vertical span [top, bottom). Binary search — O(log n).</summary>
     public (int First, int Last) PagesInVerticalRange(double top, double bottom)
     {
         if (_pageRects.Length == 0 || bottom <= top)
@@ -79,41 +116,42 @@ public sealed class PageLayout
             return (0, -1);
         }
 
-        int first = FindFirstPageBelow(top);
+        int first = PageAt(top);
+        int end = first + 1 < PageCount && RowStart(first + 1, Mode) == first ? first + 1 : first;
+        if (Math.Max(_pageRects[first].Bottom, _pageRects[end].Bottom) <= top)
+            first = end + 1;
+        if (first >= PageCount || _pageRects[first].Y >= bottom)
+            return (0, -1);
+
         int last = first;
         while (last + 1 < _pageRects.Length && _pageRects[last + 1].Y < bottom)
         {
             last++;
         }
-        return _pageRects[first].Y >= bottom ? (0, -1) : (first, last);
+        return (first, last);
     }
 
-    /// <summary>The page whose vertical span contains y (or the nearest page).</summary>
+    /// <summary>First page of the row at y. Gaps belong to the preceding row.</summary>
     public int PageAt(double y)
     {
-        if (_pageRects.Length == 0)
-        {
-            return 0;
-        }
-        return FindFirstPageBelow(y);
-    }
-
-    /// <summary>Index of the first page whose bottom edge is below y.</summary>
-    private int FindFirstPageBelow(double y)
-    {
-        int lo = 0, hi = _pageRects.Length - 1;
+        int lo = 0, hi = PageCount - 1;
         while (lo < hi)
         {
             int mid = (lo + hi) / 2;
             if (_pageRects[mid + 1].Y <= y)
-            {
                 lo = mid + 1;
-            }
             else
-            {
                 hi = mid;
-            }
         }
-        return lo;
+        return RowStart(lo, Mode);
+    }
+
+    public int PageAt(double x, double y)
+    {
+        int first = PageAt(y);
+        if (first + 1 < PageCount && RowStart(first + 1, Mode) == first &&
+            x >= _pageRects[first].Right + PageGap * Zoom / 2)
+            return first + 1;
+        return first;
     }
 }

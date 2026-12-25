@@ -78,7 +78,7 @@ public sealed partial class PdfViewer : UserControl
     // left-align the canvas ("page stuck to the left"). Instead, remember the
     // intent and apply it on the first real SizeChanged.
     private bool _pendingFit;
-    private (double Zoom, int Rotation, double Fraction)? _pendingRestore;
+    private (double Zoom, int Rotation, double Fraction, int Page)? _pendingRestore;
     private int _navigationVersion;
 
     // ScrollViewer.ViewportWidth/Height are refreshed during the ScrollViewer's
@@ -115,9 +115,9 @@ public sealed partial class PdfViewer : UserControl
     // churns the GC during scrolling).
     private Microsoft.Graphics.Canvas.Effects.InvertEffect? _invertEffect;
 
-    // Back/forward: vertical offsets we jumped away from (outline/link/page jumps).
-    private readonly Stack<double> _back = new();
-    private readonly Stack<double> _forward = new();
+    // Back/forward: page anchors we jumped away from (outline/link/page jumps).
+    private readonly Stack<PageAnchor> _back = new();
+    private readonly Stack<PageAnchor> _forward = new();
 
     // Text selection (single-page for v1).
     private TextSelection? _selection;
@@ -198,7 +198,7 @@ public sealed partial class PdfViewer : UserControl
 
     /// <summary>
     /// The armed annotation tool. <see cref="AnnotationTool.None"/> is ordinary
-    /// reading: drag selects text. Anything else changes what a drag does, and
+    /// reading with Hand or Select text. Anything else changes what a drag does, and
     /// stays armed until the user picks another tool or presses Esc.
     /// </summary>
     public AnnotationTool ActiveTool
@@ -221,13 +221,14 @@ public sealed partial class PdfViewer : UserControl
         }
     }
 
-    private static Microsoft.UI.Input.InputSystemCursorShape CursorFor(AnnotationTool tool) => tool switch
+    private Microsoft.UI.Input.InputSystemCursorShape CursorFor(AnnotationTool tool) => tool switch
     {
         AnnotationTool.Pen or AnnotationTool.Highlighter => Microsoft.UI.Input.InputSystemCursorShape.Cross,
         // A note, a picture and a signature are all placed at a point, so the
         // crosshair says where the point is.
         AnnotationTool.Note or AnnotationTool.Signature or AnnotationTool.Image
             => Microsoft.UI.Input.InputSystemCursorShape.Cross,
+        AnnotationTool.None when _hand => Microsoft.UI.Input.InputSystemCursorShape.Hand,
         AnnotationTool.Eraser => Microsoft.UI.Input.InputSystemCursorShape.Hand,
         _ => Microsoft.UI.Input.InputSystemCursorShape.Arrow,
     };
@@ -447,7 +448,7 @@ public sealed partial class PdfViewer : UserControl
 
     /// <summary>Shows a document (ownership stays with the caller) or clears the view.</summary>
     public void SetDocument(PdfDocument? document,
-        (double Zoom, int Rotation, double Fraction)? position = null)
+        (double Zoom, int Rotation, double Fraction, ReadingLayout Mode, int Page)? position = null)
     {
         // Commit any in-flight field edit before letting go of the old document.
         if (_document is not null && IsFormFieldFocused)
@@ -472,6 +473,7 @@ public sealed partial class PdfViewer : UserControl
             ? []
             : [.. Enumerable.Range(0, document.PageCount).Select(document.GetPageSize)];
         _rotation = 0;
+        LayoutMode = position?.Mode ?? ReadingLayout.Single;
         _currentPage = 0;
         _fitMode = FitMode.FitWidth;
 
@@ -493,7 +495,7 @@ public sealed partial class PdfViewer : UserControl
         if (document is not null && position is { } initial)
         {
             _layout = null;
-            RestoreView(initial.Zoom, initial.Rotation, initial.Fraction);
+            RestoreView(initial.Zoom, initial.Rotation, initial.Fraction, initial.Page);
         }
         else if (document is null || ViewportReady)
         {
@@ -520,11 +522,11 @@ public sealed partial class PdfViewer : UserControl
     }
 
     /// <summary>Restores a saved reading position after the layout is ready.</summary>
-    public void RestoreView(double zoom, int rotation, double scrollFraction)
+    public void RestoreView(double zoom, int rotation, double scrollFraction, int page = 0)
     {
         if (!ViewportReady)
         {
-            _pendingRestore = (zoom, rotation, scrollFraction);
+            _pendingRestore = (zoom, rotation, scrollFraction, page);
             _pendingFit = false;
             return; // replayed on the first real SizeChanged
         }
@@ -544,7 +546,14 @@ public sealed partial class PdfViewer : UserControl
                 if (version != _navigationVersion || document != _document) return;
                 Scroller.UpdateLayout();
                 if (_layout is null || document != _document) return;
-                Scroller.ChangeView(null, scrollFraction * _layout.TotalHeight, null, disableAnimation: true);
+                double? x = null;
+                if (LayoutMode != ReadingLayout.Single && _layout.PageCount > 0)
+                {
+                    SetCurrentPage(Math.Clamp(page, 0, _layout.PageCount - 1));
+                    var rect = _layout.GetPageRect(_currentPage);
+                    x = Math.Max(0, rect.X + (rect.Width - ViewportW) / 2);
+                }
+                Scroller.ChangeView(x, scrollFraction * _layout.TotalHeight, null, disableAnimation: true);
                 RequestDesiredUpdate();
             });
         }
@@ -658,6 +667,28 @@ public sealed partial class PdfViewer : UserControl
         });
     }
 
+    public ReadingLayout LayoutMode { get; private set; }
+
+    public void SetReadingLayout(ReadingLayout mode)
+    {
+        if (_layout is null || mode == LayoutMode || _layout.PageCount == 0) return;
+        var page = _currentPage;
+        var rect = _layout.GetPageRect(page);
+        var center = new Point(ViewportW / 2, ViewportH * 0.4);
+        var anchor = new PageAnchor(page,
+            Math.Clamp(Scroller.HorizontalOffset + center.X - rect.X, 0, rect.Width) / _zoom,
+            (Scroller.VerticalOffset + center.Y - rect.Y) / _zoom);
+
+        _navigationVersion++;
+        LayoutMode = mode;
+        if (_fitMode == FitMode.None) RebuildLayout();
+        else ApplyFitMode();
+        ScrollToAnchor(anchor, center);
+        SetCurrentPage(page);
+        UpdateDesiredTiles();
+        PrefetchVisiblePageData();
+    }
+
     private void ApplyFitMode()
     {
         if (_document is null || _pageSizes.Length == 0)
@@ -671,13 +702,16 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
         const double padding = 2 * PageLayout.Margin;
-        var size = _pageSizes[Math.Clamp(_currentPage, 0, _pageSizes.Length - 1)];
-        double pageW = _rotation % 2 == 0 ? size.Width : size.Height;
-        double pageH = _rotation % 2 == 0 ? size.Height : size.Width;
+        var (pageW, pageH, _) = PageLayout.MeasureRow(_pageSizes,
+            Math.Clamp(_currentPage, 0, _pageSizes.Length - 1), _rotation, LayoutMode);
+
+        // Keep later spreads within the viewport even when fitting a lone cover.
+        if (_fitMode == FitMode.FitPage && LayoutMode != ReadingLayout.Single)
+            pageW = PageLayout.WidestRow(_pageSizes, _rotation, LayoutMode);
 
         double zoom = _fitMode switch
         {
-            FitMode.FitWidth => ViewportW / (_pageSizes.Max(s => _rotation % 2 == 0 ? s.Width : s.Height) + padding),
+            FitMode.FitWidth => ViewportW / (PageLayout.WidestRow(_pageSizes, _rotation, LayoutMode) + padding),
             FitMode.FitPage => Math.Min(ViewportW / (pageW + padding), ViewportH / (pageH + padding)),
             _ => _zoom,
         };
@@ -754,7 +788,14 @@ public sealed partial class PdfViewer : UserControl
         }
         pageIndex = Math.Clamp(pageIndex, 0, _document.PageCount - 1);
         var rect = _layout.GetPageRect(pageIndex);
-        Scroller.ChangeView(null, Math.Max(0, rect.Y - PageLayout.PageGap * _zoom / 2), null, disableAnimation: true);
+        double? x = null;
+        if (LayoutMode != ReadingLayout.Single)
+        {
+            SetCurrentPage(pageIndex);
+            if (rect.X < Scroller.HorizontalOffset || rect.Right > Scroller.HorizontalOffset + ViewportW)
+                x = Math.Max(0, rect.X - Math.Max(0, (ViewportW - rect.Width) / 2));
+        }
+        Scroller.ChangeView(x, Math.Max(0, rect.Y - PageLayout.PageGap * _zoom / 2), null, disableAnimation: true);
     }
 
     /// <summary>Smooth line-scroll for keyboard navigation (vim j/k).</summary>
@@ -768,32 +809,46 @@ public sealed partial class PdfViewer : UserControl
     public void ScrollHorizontally(int steps)
         => Scroller.ChangeView(Scroller.HorizontalOffset + steps * 60, null, null);
 
+    private PageAnchor CaptureHistory()
+    {
+        var rect = _layout!.GetPageRect(_currentPage);
+        return new PageAnchor(_currentPage, (Scroller.HorizontalOffset - rect.X) / _zoom,
+            (Scroller.VerticalOffset - rect.Y) / _zoom);
+    }
+
+    private void RestoreHistory(PageAnchor anchor)
+    {
+        if (_layout is null || _layout.PageCount == 0) return;
+        SetCurrentPage(Math.Clamp(anchor.PageIndex, 0, _layout.PageCount - 1));
+        ScrollToAnchor(anchor, new Point(0, 0));
+    }
+
     private void PushHistory()
     {
-        _back.Push(Scroller.VerticalOffset);
+        _back.Push(CaptureHistory());
         _forward.Clear();
         HistoryChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void GoBack()
     {
-        if (_back.Count == 0)
+        if (_back.Count == 0 || _layout is null)
         {
             return;
         }
-        _forward.Push(Scroller.VerticalOffset);
-        Scroller.ChangeView(null, _back.Pop(), null, disableAnimation: true);
+        _forward.Push(CaptureHistory());
+        RestoreHistory(_back.Pop());
         HistoryChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public void GoForward()
     {
-        if (_forward.Count == 0)
+        if (_forward.Count == 0 || _layout is null)
         {
             return;
         }
-        _back.Push(Scroller.VerticalOffset);
-        Scroller.ChangeView(null, _forward.Pop(), null, disableAnimation: true);
+        _back.Push(CaptureHistory());
+        RestoreHistory(_forward.Pop());
         HistoryChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -810,7 +865,7 @@ public sealed partial class PdfViewer : UserControl
         }
 
         if (!_rebasingZoom) UpdatePinchLimits();
-        _layout = new PageLayout(_pageSizes, _zoom, _rotation, ViewportW, ViewportH);
+        _layout = new PageLayout(_pageSizes, _zoom, _rotation, ViewportW, ViewportH, LayoutMode);
         Canvas.Width = _layout.TotalWidth;
         Canvas.Height = _layout.TotalHeight;
         // Pages just moved (re-centered / re-scaled). Without this, whatever the
@@ -837,7 +892,7 @@ public sealed partial class PdfViewer : UserControl
                 // now that the viewport is real (zoom → layout → scroll ordering).
                 _pendingRestore = null;
                 _pendingFit = false;
-                RestoreView(restore.Zoom, restore.Rotation, restore.Fraction);
+                RestoreView(restore.Zoom, restore.Rotation, restore.Fraction, restore.Page);
             }
             else if (_pendingFit)
             {
@@ -1000,6 +1055,22 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
         int page = _layout.PageAt(Scroller.VerticalOffset + ViewportH * 0.4);
+        if (LayoutMode != ReadingLayout.Single && _layout.PageCount > 0)
+        {
+            var left = _layout.GetPageRect(page);
+            if (page + 1 < _layout.PageCount && _layout.GetPageRect(page + 1).Y == left.Y)
+            {
+                var right = _layout.GetPageRect(page + 1);
+                if (left.Right <= Scroller.HorizontalOffset ||
+                    (_currentPage == page + 1 && right.X < Scroller.HorizontalOffset + ViewportW))
+                    page++;
+            }
+        }
+        SetCurrentPage(page);
+    }
+
+    private void SetCurrentPage(int page)
+    {
         if (page != _currentPage)
         {
             _currentPage = page;
@@ -1266,36 +1337,51 @@ public sealed partial class PdfViewer : UserControl
         UpdateDesiredTiles();
     }
 
-    private async void Canvas_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    private void Canvas_RightTapped(object sender, RightTappedRoutedEventArgs e)
     {
-        if (_document is null || _layout is null)
-        {
-            return;
-        }
-        e.Handled = true; // must be set before any await — the event returns at the first one
+        e.Handled = true;
+        ShowPageMenu(e.GetPosition(Canvas));
+    }
 
-        var position = e.GetPosition(Canvas);
-        int page = _layout.PageAt(position.Y);
+    private async void ShowPageMenu(Point position)
+    {
+        if (_document is null || _layout is null || _layout.PageCount == 0) return;
+        int page = _layout.PageAt(position.X, position.Y);
         var (localX, localY) = ToPageLocal(page, new Point(position.X, position.Y));
         var document = _document;
 
         var menu = new MenuFlyout();
 
-        if (_selection is { Count: > 0 } sel && sel.PageIndex == page)
+        var bounds = _layout.GetPageRect(page);
+        if (position.X < bounds.X || position.X >= bounds.Right || position.Y < bounds.Y || position.Y >= bounds.Bottom)
         {
-            AddMenuItem(menu, "Highlight", Symbol.Highlight, () => MarkupSelection(MarkupKind.Highlight));
-            AddMenuItem(menu, "Underline", Symbol.Underline, () => MarkupSelection(MarkupKind.Underline));
-            AddMenuItem(menu, "Strikeout", Symbol.Font, () => MarkupSelection(MarkupKind.Strikeout));
+            AddReadingTools(menu);
+            OpenPageMenu(menu, position);
+            return;
         }
-        if (HasSelection)
+
+        if (_selection is { Count: > 0 } sel && sel.PageIndex == page &&
+            sel.Rects.Any(r => localX >= r.X && localX <= r.X + r.Width && localY >= r.Y && localY <= r.Y + r.Height))
         {
-            AddMenuItem(menu, "Copy", Symbol.Copy, CopySelectionToClipboard);
+            AddMenuItem(menu, "Copy", Symbol.Copy, CopySelectionToClipboard, "Ctrl+C");
+            AddMenuItem(menu, "Highlight", Symbol.Highlight, () => MarkupSelection(MarkupKind.Highlight), "Ctrl+H");
+            AddMenuItem(menu, "Underline", Symbol.Underline, () => MarkupSelection(MarkupKind.Underline), "Ctrl+U");
+            AddMenuItem(menu, "Strikeout", new FontIcon { Glyph = "\uEDE0" }, () => MarkupSelection(MarkupKind.Strikeout), "Ctrl+Shift+X");
         }
+        else if (HitTestLink(position) is { } link)
+        {
+            AddMenuItem(menu, link.IsInternal ? $"Go to page {link.TargetPageIndex + 1}" : "Open link",
+                Symbol.Link, () => ActivateLink(link));
+            if (link.Uri is { } uri)
+                AddMenuItem(menu, "Copy link", Symbol.Copy, () => CopyText(uri), "Ctrl+C");
+        }
+        else AddReadingTools(menu);
 
         // Deleting something placed was bound to the Delete key alone, which a
         // tablet with no keyboard attached does not have. Press-and-hold raises
         // this menu from a finger, so the object's own action belongs in it.
-        if (_selected is { } selectedObject)
+        if (_selected is { } selectedObject && selectedObject.Page == page &&
+            selectedObject.Local.Contains(new Point(localX, localY)))
         {
             if (menu.Items.Count > 0)
             {
@@ -1305,7 +1391,7 @@ public sealed partial class PdfViewer : UserControl
                 menu,
                 selectedObject.Kind == StampKind.Text ? "Delete text box" : "Delete picture",
                 Symbol.Delete,
-                DeleteSelectedObject);
+                () => { if (_selected is { } current && current.Page == page && current.Index == selectedObject.Index) DeleteSelectedObject(); }, "Delete");
         }
 
         if (menu.Items.Count > 0)
@@ -1313,7 +1399,7 @@ public sealed partial class PdfViewer : UserControl
             menu.Items.Add(new MenuFlyoutSeparator());
         }
         AddMenuItem(menu, "Add note here", Symbol.Comment,
-            () => NoteRequested?.Invoke(this, (page, localX, localY)));
+            () => NoteRequested?.Invoke(this, (page, localX, localY)), "Ctrl+6");
 
         // Right-click is already how markup and notes are reached, so it is
         // where a field's own options belong too. Pure lookup against cached
@@ -1342,7 +1428,7 @@ public sealed partial class PdfViewer : UserControl
         {
             return;
         }
-        if (hit is not null)
+        if (hit is not null && !(_selected is { } target && target.Page == page && hit.Index == target.Index))
         {
             int annotIndex = hit.Index;
             AddMenuItem(menu, hit.IsNote ? $"Delete note{FormatNotePreview(hit.Contents)}" : "Delete annotation",
@@ -1379,33 +1465,43 @@ public sealed partial class PdfViewer : UserControl
                             });
                         }
                     }
-                });
+                }, "Delete");
         }
 
         if (menu.Items.Count > 0)
         {
-            menu.ShowAt(Canvas, position);
+            OpenPageMenu(menu, position);
         }
     }
 
     private static string FormatNotePreview(string contents) =>
         string.IsNullOrWhiteSpace(contents) ? "" : $" (“{contents[..Math.Min(24, contents.Length)]}…”)";
 
-    private static void AddMenuItem(MenuFlyout menu, string text, Symbol icon, Action action)
+    private static void AddMenuItem(MenuFlyout menu, string text, Symbol icon, Action action, string shortcut = "")
+        => AddMenuItem(menu, text, new SymbolIcon(icon), action, shortcut);
+
+    private static void AddMenuItem(MenuFlyout menu, string text, IconElement icon, Action action, string shortcut)
     {
-        var item = new MenuFlyoutItem { Text = text, Icon = new SymbolIcon(icon) };
+        var item = new MenuFlyoutItem { Text = text, Icon = icon };
+        BindShortcut(item, shortcut, action);
         item.Click += (_, _) => action();
         menu.Items.Add(item);
     }
 
     private void CopySelectionToClipboard()
     {
-        if (HasSelection)
+        if (HasSelection) CopyText(SelectedText);
+    }
+
+    private static void CopyText(string text)
+    {
+        try
         {
             var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
-            package.SetText(SelectedText);
+            package.SetText(text);
             Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
         }
+        catch (Exception ex) { Rune.Services.ErrorLog.Default.Write("Copy", ex); }
     }
 
     // ---------------------------------------------------------------- touch
@@ -1593,7 +1689,7 @@ public sealed partial class PdfViewer : UserControl
             return false;
         }
 
-        int page = _layout.PageAt(docPoint.Y);
+        int page = _layout.PageAt(docPoint.X, docPoint.Y);
         if (!_pageTexts.TryGetValue(page, out var pageText) || pageText is null)
         {
             EnsurePageText(page); // racing the first press on this page; the next one hits
@@ -1650,7 +1746,7 @@ public sealed partial class PdfViewer : UserControl
             return false;
         }
 
-        int page = _layout.PageAt(docPoint.Y);
+        int page = _layout.PageAt(docPoint.X, docPoint.Y);
         if (page != sel.PageIndex)
         {
             return false;
@@ -1683,6 +1779,12 @@ public sealed partial class PdfViewer : UserControl
     private void Canvas_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
         var doc = DocumentPointFromPointer(e);
+
+        if (MovePan(e))
+        {
+            e.Handled = true;
+            return;
+        }
 
         if (_isDrawingInk)
         {
@@ -1840,18 +1942,15 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
 
-        // Links take precedence over starting a selection.
-        var link = HitTestLink(docPoint, TouchSlopPt(IsTouch(e)));
-        if (link is not null)
+        if (StartPan(e, docPoint))
         {
-            if (link.IsInternal)
-            {
-                GoToPage(link.TargetPageIndex, recordHistory: true);
-            }
-            else if (link.Uri is { } uri)
-            {
-                LinkActivated?.Invoke(this, uri);
-            }
+            e.Handled = true;
+            return;
+        }
+
+        if (HitTestLink(docPoint, TouchSlopPt(IsTouch(e))) is { } link)
+        {
+            ActivateLink(link);
             e.Handled = true;
             return;
         }
@@ -1896,6 +1995,7 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (_pan != null) MovePan(e);
         if (EndPointerGesture(e.Pointer, DocumentPointFromPointer(e), cancelled: false))
         {
             e.Handled = true;
@@ -1922,6 +2022,17 @@ public sealed partial class PdfViewer : UserControl
     /// </summary>
     private bool EndPointerGesture(Pointer? pointer, Point? docPoint, bool cancelled)
     {
+        if (_pan is { } pan)
+        {
+            if (pointer != null && pointer.PointerId != pan.Id) return false;
+            _pan = null;
+            _activePointer = null;
+            if (pointer != null) Canvas.ReleasePointerCapture(pointer);
+            if (!cancelled && !_moved && pan.Link is { } link && docPoint is { } at && HitTestLink(at) == link)
+                ActivateLink(link);
+            return true;
+        }
+
         // A second contact lifting is not the end of the stroke the first one is
         // still drawing.
         if (_isDrawingInk && _inkPointerId is { } inkId &&
@@ -2010,7 +2121,7 @@ public sealed partial class PdfViewer : UserControl
         {
             return;
         }
-        int page = _layout.PageAt(docPoint.Y);
+        int page = _layout.PageAt(docPoint.X, docPoint.Y);
         var local = ToPageLocal(page, docPoint);
         NoteRequested?.Invoke(this, (page, local.X, local.Y));
     }
@@ -2023,7 +2134,7 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
 
-        int page = _layout.PageAt(docPoint.Y);
+        int page = _layout.PageAt(docPoint.X, docPoint.Y);
         var local = ToPageLocal(page, docPoint);
 
         IReadOnlyList<AnnotationInfo> annotations;
@@ -2126,7 +2237,7 @@ public sealed partial class PdfViewer : UserControl
         {
             return;
         }
-        _inkPage = _layout.PageAt(docPoint.Y);
+        _inkPage = _layout.PageAt(docPoint.X, docPoint.Y);
         _inkPoints.Clear();
         _inkPoints.Add(ClampToPage(_inkPage, docPoint));
         _isDrawingInk = true;
@@ -2243,7 +2354,7 @@ public sealed partial class PdfViewer : UserControl
             return;
         }
 
-        int page = _layout.PageAt(docPoint.Y);
+        int page = _layout.PageAt(docPoint.X, docPoint.Y);
         var (localX, localY) = ToPageLocal(page, docPoint);
 
         // Hit-test against the cached text map — never PDFium on the pointer
@@ -2355,7 +2466,9 @@ public sealed partial class PdfViewer : UserControl
             double hitTop = pageRect.Y + drawn.Y * _zoom;
             // Center the hit in the viewport where possible.
             double target = Math.Max(0, hitTop - ViewportH / 2);
-            Scroller.ChangeView(null, target, null, disableAnimation: true);
+            SetCurrentPage(hit.PageIndex);
+            double hitX = pageRect.X + drawn.X * _zoom;
+            Scroller.ChangeView(Math.Max(0, hitX - ViewportW / 2), target, null, disableAnimation: true);
         }
         Canvas.Invalidate();
     }
@@ -2386,7 +2499,7 @@ public sealed partial class PdfViewer : UserControl
             return null;
         }
 
-        int page = _layout.PageAt(documentPoint.Y);
+        int page = _layout.PageAt(documentPoint.X, documentPoint.Y);
         EnsureLinks(page);
         if (!_links.TryGetValue(page, out var links) || links.Count == 0)
         {
@@ -2503,7 +2616,7 @@ public sealed partial class PdfViewer : UserControl
         _pointerOverLink = overLink;
         ProtectedCursor = Microsoft.UI.Input.InputSystemCursor.Create(
             overLink ? Microsoft.UI.Input.InputSystemCursorShape.Hand
-                     : Microsoft.UI.Input.InputSystemCursorShape.Arrow);
+                     : CursorFor(_activeTool));
     }
 
     // ---------------------------------------------------------------- drawing

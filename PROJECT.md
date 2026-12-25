@@ -419,7 +419,12 @@ WinUI shell (tabs in title bar, slim header + hamburger, floating zoom pill)
 | Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Go to page | `Ctrl+G` or `Ctrl+Shift+N` |
 | Select current page text / bookmark | `Ctrl+A` / `Ctrl+B` |
-| Highlight / pen | `Ctrl+H` / `Ctrl+E` |
+| Page menu | `Shift+F10` or the menu key |
+| Hand / select text | `Alt+H` / `Alt+V` |
+| Underline / strike out selection | `Ctrl+U` / `Ctrl+Shift+X` |
+| Rename selected bookmark | `F2` |
+| Highlighter / sticky note | `Ctrl+Shift+H` / `Ctrl+6` |
+| Highlight selection / pen | `Ctrl+H` / `Ctrl+E` |
 | Save / save as | `Ctrl+S` / `Ctrl+Shift+S` |
 | Pen, highlighter, note, text, picture, sign, eraser | annotation toolbar (only the pen and text have chords) |
 | Size a picture before dropping it | `Ctrl`+wheel (the plain wheel scrolls) |

@@ -44,7 +44,13 @@ internal static class ShortcutCatalog
         new("Annotate",
         [
             new("Pen, highlighter, note, text, picture, sign, eraser", "toolbar"),
+            new("Hand / select text", "Alt+H / Alt+V"),
+            new("Rename selected bookmark", "F2"),
+            new("Underline / strike out selection", "Ctrl+U / Ctrl+Shift+X"),
+            new("Page menu", "Shift+F10"),
+            new("Toggle highlighter", "Ctrl+Shift+H"),
             new("Highlight selection", "Ctrl+H"),
+            new("Sticky note", "Ctrl+6"),
             new("Draw with the pen", "Ctrl+E"),
             new("Type on the page", "Text tool"),
             new("Move or resize what you placed", "click it"),

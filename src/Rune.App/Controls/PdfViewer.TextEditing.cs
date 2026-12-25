@@ -23,7 +23,7 @@ public sealed partial class PdfViewer
     private (int Page, double X, double Y)? _textAnchor;
 
     /// <summary>Guards the commit path against re-entering itself from LostFocus.</summary>
-    private Task? _textCommit;
+    private Task<bool>? _textCommit;
 
     /// <summary>True while there is a box open, so Esc and focus rules can account for it.</summary>
     public bool IsEditingText => _textAnchor is not null;
@@ -62,12 +62,11 @@ public sealed partial class PdfViewer
         {
             return;
         }
-        if (IsEditingText)
-        {
-            await CommitTextAsync();
-        }
+        var document = _document;
+        if (HasPendingText && !await CommitTextAsync()) return;
+        if (_document != document || _layout is null) return;
 
-        int page = _layout.PageAt(docPoint.Y);
+        int page = _layout.PageAt(docPoint.X, docPoint.Y);
         var (localX, localY) = ToPageLocal(page, docPoint);
         _textAnchor = (page, localX, localY);
 
@@ -242,7 +241,7 @@ public sealed partial class PdfViewer
 
     private void TextEditor_LostFocus(object sender, RoutedEventArgs e)
     {
-        if (SuspendTextCommit)
+        if (SuspendTextCommit || DraftWarning.IsOpen || !IsEditingText)
         {
             return;
         }
@@ -253,47 +252,76 @@ public sealed partial class PdfViewer
     /// Writes the box into the document and closes it. An empty box is dropped
     /// silently: it was a click that changed its mind.
     /// </summary>
-    public Task CommitTextAsync()
+    public Task<bool> CommitTextAsync()
         => _textCommit is { IsCompleted: false } ? _textCommit : _textCommit = CommitTextCoreAsync();
 
-    private async Task CommitTextCoreAsync()
+    private void CloseEditor()
     {
-        if (_textAnchor is not { } anchor || _document is not { } document)
-        {
-            return;
-        }
-        string text = TextEditor.Text;
         _textAnchor = null;
+        DraftWarning.IsOpen = false;
         TextEditor.Visibility = Visibility.Collapsed;
         TextEditorOutline.Visibility = Visibility.Collapsed;
         TextEditor.Text = string.Empty;
         TextEditingChanged?.Invoke(this, false);
+    }
 
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            return;
-        }
+    private void RetryDraft_Click(object sender, RoutedEventArgs e) => _ = CommitTextAsync();
 
-        var content = TextStyle.ToContent(text);
-        AnnotationSpec? spec;
+    private void DiscardDraft_Click(object sender, RoutedEventArgs e)
+    {
+        if (_textCommit is not { IsCompleted: false }) CloseEditor();
+    }
+
+    private void CopyDraft_Click(object sender, RoutedEventArgs e)
+    {
         try
         {
+            var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            data.SetText(TextEditor.Text);
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+            DraftWarning.Message = "Text copied. Retry or discard the draft.";
+        }
+        catch { DraftWarning.Message = "Clipboard unavailable. Your draft is still here."; }
+    }
+
+    private async Task<bool> CommitTextCoreAsync()
+    {
+        if (_textAnchor is not { } anchor) return true;
+        if (_document is not { } document) return false;
+        string text = TextEditor.Text;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            CloseEditor();
+            return true;
+        }
+
+        AnnotationSpec? spec = null;
+        TextEditor.IsReadOnly = true;
+        try
+        {
+            var content = TextStyle.ToContent(text);
             spec = await _scheduler.RunAsync(PdfWorkPriority.Interactive,
                 () => document.AddTextBox(anchor.Page, anchor.X, anchor.Y, content));
         }
-        catch
+        catch (Exception ex)
         {
-            return; // document swapped or closed mid-edit
+            Rune.Services.ErrorLog.Default.Write("Add text box", ex);
         }
+        finally { TextEditor.IsReadOnly = false; }
+
         if (_document != document || spec is null)
         {
-            return;
+            DraftWarning.Message = "Your draft is still here. Retry, copy the text or discard it before continuing.";
+            DraftWarning.IsOpen = true;
+            return false;
         }
 
+        CloseEditor();
         InvalidatePage(anchor.Page);
         DocumentEdited?.Invoke(this, EventArgs.Empty);
         RaiseAnnotationAdded("text", anchor.Page, spec);
         TextCommitted?.Invoke(this, EventArgs.Empty);
+        return true;
     }
 }
 

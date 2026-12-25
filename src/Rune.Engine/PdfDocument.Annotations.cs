@@ -591,37 +591,17 @@ public sealed partial class PdfDocument
     /// <paramref name="path"/>. The source file stays open; saving in place
     /// requires close → swap → reopen, which the app layer orchestrates.
     /// </summary>
-    public void SaveAs(string path)
+    public void SaveAs(string path) => StagedFile.Write(path, WriteCopy);
+
+    /// <summary>Stage edits beside the original for a same-volume replacement.</summary>
+    public string SaveRecoveryCopy() => StagedFile.Create(FilePath, WriteCopy);
+
+    private void WriteCopy(Stream stream)
     {
         lock (PdfiumLibrary.Lock)
         {
             ObjectDisposedException.ThrowIf(_handle == IntPtr.Zero, this);
-            using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
             WriteCopyLocked(stream);
-        }
-    }
-
-    /// <summary>Stage edits beside the original for a same-volume replacement.</summary>
-    public string SaveRecoveryCopy()
-    {
-        string path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(FilePath))!,
-            $"Rune-recovery-{Guid.NewGuid():N}.pdf");
-        var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        try
-        {
-            using (stream)
-            lock (PdfiumLibrary.Lock)
-            {
-                ObjectDisposedException.ThrowIf(_handle == IntPtr.Zero, this);
-                WriteCopyLocked(stream);
-            }
-            return path;
-        }
-        catch
-        {
-            try { File.Delete(path); }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-            throw;
         }
     }
 

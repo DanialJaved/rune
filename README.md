@@ -40,6 +40,9 @@ No account, no subscription, no telemetry, no ads. Rune contains no networking c
 
 - Tabs in the title bar, Chrome-style and lazy-loaded, so background tabs cost nothing until you show them
 - Continuous virtualized scrolling with tile-based progressive rendering: a fast blurry pass first, then a crisp one. It stays steady even while you search and scroll a 1,000-page document at once
+- **Hand** pans the page by default. Right-click a page or press **Shift+F10** to switch to **Select text** or **Highlighter**. Change the default for new tabs under **Settings → Reading**.
+- **Settings → Help and feedback** opens the issue tracker on request. **About Rune** includes the version, license and privacy policy.
+- Choose **Facing pages** in the zoom menu to read two pages side by side. Enable **Show cover separately** to pair pages 2 and 3. Rune remembers the layout for each recent document.
 - Zoom 10–640% at the cursor from a floating pill, plus fit-width, fit-page and rotation. Pinch to zoom on touch and touchpad, `Ctrl` + scroll everywhere else
 - Sidebar (`F9`, open by default) that switches between thumbnails, chapters and bookmarks
 - Internal and web links, with back and forward history (`Alt` + arrows)
@@ -55,7 +58,7 @@ No account, no subscription, no telemetry, no ads. Rune contains no networking c
 - Pen, highlighter, note, text, picture, sign and eraser sit together in the middle of the header. Pick one and its colours, size and opacity open right beneath it
 - The highlighter works in a single gesture: drag across the text. It still writes real markup, so highlights stay attached to the words rather than floating over them
 - Undo and redo (`Ctrl+Z` / `Ctrl+Y`) across annotations and page edits alike
-- Flatten bakes annotations and filled fields into the page so they can't be edited back out
+- **Flatten a copy** creates a PDF with annotations and filled fields baked into each page while keeping the original editable.
 
 ### Typing and pictures
 
@@ -131,7 +134,11 @@ Press `F1` in the app for the full list. The essentials:
 | Rotate right / left | `Ctrl+R` / `Ctrl+Shift+R` |
 | Full screen / presentation / exit | `F11` / `Ctrl+L` / `Esc` |
 | Bookmark page | `Ctrl+B` |
-| Highlight / pen | `Ctrl+H` / `Ctrl+E` |
+| Hand / select text | `Alt+H` / `Alt+V` |
+| Underline / strike out selection | `Ctrl+U` / `Ctrl+Shift+X` |
+| Rename selected bookmark | `F2` |
+| Highlighter / sticky note | `Ctrl+Shift+H` / `Ctrl+6` |
+| Highlight selection / pen | `Ctrl+H` / `Ctrl+E` |
 | Save / save as | `Ctrl+S` / `Ctrl+Shift+S` |
 | Copy / cut / paste (text or pages) | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` |
 | Undo / redo | `Ctrl+Z` / `Ctrl+Y` |

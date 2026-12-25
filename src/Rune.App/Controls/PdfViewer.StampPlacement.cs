@@ -172,7 +172,7 @@ public sealed partial class PdfViewer
         {
             return;
         }
-        _placementPage = _layout.PageAt(docPoint.Y);
+        _placementPage = _layout.PageAt(docPoint.X, docPoint.Y);
         _placementStart = ClampToPage(_placementPage, docPoint);
         _placementEnd = _placementStart;
         _placingStamp = true;

@@ -145,7 +145,7 @@ public sealed partial class PdfViewer
         // keeps the grab responsive on the very first move.
         if (_selected is { } selected)
         {
-            int page = _layout.PageAt(docPoint.Y);
+            int page = _layout.PageAt(docPoint.X, docPoint.Y);
             var local = ToPageLocal(page, docPoint);
 
             // Handles are checked before the body: they overlap the corners, and
@@ -202,7 +202,7 @@ public sealed partial class PdfViewer
             return;
         }
 
-        int page = _layout.PageAt(docPoint.Y);
+        int page = _layout.PageAt(docPoint.X, docPoint.Y);
         var local = ToPageLocal(page, docPoint);
 
         // The kind comes back on the same hop as the hit test. Asking for it

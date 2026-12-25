@@ -34,7 +34,7 @@ public static class ZoomAnchor
         double documentX = scrollX + viewportX;
         double documentY = scrollY + viewportY;
 
-        int page = layout.PageAt(documentY);
+        int page = layout.PageAt(documentX, documentY);
         var rect = layout.GetPageRect(page);
 
         // Divide out the zoom so the result is in PDF points — the same

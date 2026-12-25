@@ -187,6 +187,7 @@ public static class PdfiumNative
     /// <summary>Writes a full (non-incremental) copy of the document to the stream.</summary>
     public static bool SaveCopy(IntPtr document, Stream output)
     {
+        bool writeFailed = false;
         int WriteBlock(IntPtr pThis, IntPtr data, uint size)
         {
             try
@@ -201,6 +202,7 @@ public static class PdfiumNative
             }
             catch
             {
+                writeFailed = true;
                 return 0; // never let an exception cross the native boundary
             }
         }
@@ -215,7 +217,7 @@ public static class PdfiumNative
         };
         bool ok = NativeMethods.FPDF_SaveAsCopy(document, ref fileWrite, NativeMethods.FPDF_SAVE_NO_INCREMENTAL) != 0;
         GC.KeepAlive(callback);
-        return ok;
+        return ok && !writeFailed;
     }
 
     public static void CloseDocument(IntPtr document) => NativeMethods.FPDF_CloseDocument(document);

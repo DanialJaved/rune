@@ -85,6 +85,9 @@ public sealed partial class DocumentView : UserControl
     /// Shows a notice floating over this document's pages. Returns false when
     /// the user has already dismissed a notice with the same key.
     /// </summary>
+    public void ShowRecovery(string title, string message, string label, Action action)
+        => Notice.ShowRecovery(title, message, label, action);
+
     public bool ShowNotice(string? title, string message, InfoBarSeverity severity, string? dismissKey = null)
         => Notice.Show(title, message, severity, dismissKey);
 
@@ -144,7 +147,7 @@ public sealed partial class DocumentView : UserControl
         }
 
         Viewer.SetDocument(_document, restore is null ? null :
-            (restore.Zoom, restore.Rotation, restore.ScrollFraction));
+            (restore.Zoom, restore.Rotation, restore.ScrollFraction, restore.LayoutMode, restore.PageIndex));
         if (OpenSidebarOnLoad)
         {
             IsPaneOpen = true;
@@ -224,11 +227,14 @@ public sealed partial class DocumentView : UserControl
         double zoom = Viewer.Zoom;
         int rotation = Viewer.ViewRotation;
         double fraction = Viewer.ScrollFraction;
+        var layoutMode = Viewer.LayoutMode;
+        int readingPage = Viewer.CurrentPage;
 
         Viewer.SetDocument(null);
         await RunPdfAsync(PdfWorkPriority.Interactive, document.Dispose); // takes the PDFium lock — keep it off the UI thread
         _document = null;
 
+        Exception? swapError = null;
         try
         {
             File.Move(tmp, FilePath, overwrite: true);
@@ -236,9 +242,9 @@ public sealed partial class DocumentView : UserControl
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // The original document is closed. This is the only copy of the edits.
-            throw new IOException($"Could not replace the original. Your edits are saved in {tmp}.", ex);
+            swapError = ex;
         }
-        finally
+        try
         {
             // Reopen whatever now lives at FilePath (swapped or original). The
             // reopen gives every page a fresh identity, so undo edits recorded
@@ -247,11 +253,17 @@ public sealed partial class DocumentView : UserControl
             _document = await OpenWhileActiveAsync();
             if (_document is { } reopened)
             {
-                Viewer.SetDocument(reopened, (zoom, rotation, fraction));
+                Viewer.SetDocument(reopened, (zoom, rotation, fraction, layoutMode, readingPage));
                 PopulateThumbnails(reopened);
                 _ = PopulateOutlineAsync(reopened);
             }
         }
+        catch (Exception ex) when (swapError is not null)
+        {
+            swapError = new AggregateException(swapError, ex);
+        }
+        if (swapError is not null)
+            throw new RecoveryException(tmp, swapError);
     }
 
     // ---------------------------------------------------------------- thumbnails
@@ -559,7 +571,7 @@ public sealed partial class DocumentView : UserControl
         {
             var bytes = await Viewer.RunOnRenderThreadAsync(
                 PdfWorkPriority.Interactive, () => document.ExportPages(pages));
-            await File.WriteAllBytesAsync(path, bytes);
+            await Task.Run(() => StagedFile.Write(path, stream => stream.Write(bytes)));
             return true;
         }
         catch (Exception ex) when (ex is Rune.PdfiumInterop.PdfiumException or IOException or UnauthorizedAccessException)
@@ -584,6 +596,7 @@ public sealed partial class DocumentView : UserControl
         _pageOpRunning = true;
         try
         {
+            if (!await Viewer.CommitTextAsync() || _document != document) return false;
             Viewer.PreparePageMutation();
             await Viewer.RunOnRenderThreadAsync(PdfWorkPriority.Interactive, () =>
             {
@@ -614,21 +627,17 @@ public sealed partial class DocumentView : UserControl
     /// dropped for the same reason: the annotation objects an undo entry refers
     /// to no longer exist.
     /// </summary>
-    public async Task<int> FlattenDocumentAsync()
+    public async Task<FlattenReport?> FlattenDocumentAsync()
     {
-        if (_document is not { } document)
-        {
-            return 0;
-        }
-
-        int changed = 0;
-        await RunPageOpAsync(doc => changed = doc.FlattenAllPages(), remapBookmark: null);
-        if (changed > 0)
+        FlattenReport? report = null;
+        if (!await RunPageOpAsync(doc => report = doc.FlattenWithReport(), remapBookmark: null))
+            return null;
+        if (report is { Changed: > 0 })
         {
             ClearUndoHistory();
             PagesEdited?.Invoke(this, EventArgs.Empty);
         }
-        return changed;
+        return report;
     }
 
     private void AfterPageMutation(Func<int, int?>? remapBookmark)
@@ -969,12 +978,16 @@ public sealed partial class DocumentView : UserControl
         return true;
     }
 
-    internal bool IsThumbListFocused()
+    internal bool IsThumbListFocused() => IsListFocused(ThumbList);
+
+    internal bool IsSidebarListFocused() => IsThumbListFocused() || IsListFocused(BookmarkList);
+
+    private bool IsListFocused(ListView list)
     {
         var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
         while (focused is not null)
         {
-            if (ReferenceEquals(focused, ThumbList))
+            if (ReferenceEquals(focused, list))
             {
                 return true;
             }
@@ -1103,12 +1116,13 @@ public sealed partial class DocumentView : UserControl
         int insertAt = SelectedPageIndices() is { Count: > 0 } sel ? sel[^1] + 1 : _thumbnails.Count;
 
         var menu = new MenuFlyout();
-        AddMenuAction(menu, $"Copy {pages}", Symbol.Copy, () => _ = CopySelectedPagesAsync(cut: false));
-        AddMenuAction(menu, $"Cut {pages}", Symbol.Cut, () => _ = CopySelectedPagesAsync(cut: true));
+        AddMenuAction(menu, $"Copy {pages}", Symbol.Copy, () => _ = CopySelectedPagesAsync(cut: false), "Ctrl+C");
+        AddMenuAction(menu, $"Cut {pages}", Symbol.Cut, () => _ = CopySelectedPagesAsync(cut: true), "Ctrl+X");
         var paste = new MenuFlyoutItem
         {
             Text = PageClipboard.PageCount is > 1 and var n ? $"Paste {n} pages after" : "Paste after",
             Icon = new SymbolIcon(Symbol.Paste),
+            KeyboardAcceleratorTextOverride = "Ctrl+V",
             IsEnabled = PageClipboard.HasPages,
         };
         paste.Click += (_, _) => _ = PastePagesAsync(insertAt);
@@ -1118,15 +1132,15 @@ public sealed partial class DocumentView : UserControl
         menu.Items.Add(new MenuFlyoutSeparator());
         AddMenuAction(menu, $"Extract {pages} to a new file…", Symbol.Save,
             () => ExtractRequested?.Invoke(this, EventArgs.Empty));
-        AddMenuAction(menu, $"Delete {pages}", Symbol.Delete, () => _ = DeleteSelectedPagesAsync());
+        AddMenuAction(menu, $"Delete {pages}", Symbol.Delete, () => _ = DeleteSelectedPagesAsync(), "Delete");
 
         menu.ShowAt(ThumbList, e.GetPosition(ThumbList));
         e.Handled = true;
     }
 
-    private static void AddMenuAction(MenuFlyout menu, string text, Symbol icon, Action action)
+    private static void AddMenuAction(MenuFlyout menu, string text, Symbol icon, Action action, string shortcut = "")
     {
-        var item = new MenuFlyoutItem { Text = text, Icon = new SymbolIcon(icon) };
+        var item = new MenuFlyoutItem { Text = text, Icon = new SymbolIcon(icon), KeyboardAcceleratorTextOverride = shortcut };
         item.Click += (_, _) => action();
         menu.Items.Add(item);
     }
@@ -1154,6 +1168,12 @@ public sealed partial class DocumentView : UserControl
     public event EventHandler? BookmarksChanged;
 
     /// <summary>Fills the pane from persisted state. First call wins (idempotent across tab switches).</summary>
+    public void ClearBookmarks()
+    {
+        _bookmarks.Clear();
+        RefreshPaneVisibility();
+    }
+
     public void LoadBookmarks(IEnumerable<Rune.Services.BookmarkEntry> entries)
     {
         if (_bookmarksLoaded)
@@ -1207,7 +1227,13 @@ public sealed partial class DocumentView : UserControl
 
     private void BookmarkList_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
-        if (e.Key == Windows.System.VirtualKey.Delete && BookmarkList.SelectedItem is BookmarkItem item)
+        if (BookmarkList.SelectedItem is not BookmarkItem item) return;
+        if (e.Key == Windows.System.VirtualKey.F2)
+        {
+            e.Handled = true;
+            _ = RenameBookmarkAsync(item);
+        }
+        else if (e.Key == Windows.System.VirtualKey.Delete)
         {
             RemoveBookmark(item);
             e.Handled = true;
@@ -1222,9 +1248,9 @@ public sealed partial class DocumentView : UserControl
         }
 
         var menu = new MenuFlyout();
-        var rename = new MenuFlyoutItem { Text = "Rename", Icon = new SymbolIcon(Symbol.Rename) };
+        var rename = new MenuFlyoutItem { Text = "Rename", Icon = new SymbolIcon(Symbol.Rename), KeyboardAcceleratorTextOverride = "F2" };
         rename.Click += async (_, _) => await RenameBookmarkAsync(item);
-        var delete = new MenuFlyoutItem { Text = "Delete", Icon = new SymbolIcon(Symbol.Delete) };
+        var delete = new MenuFlyoutItem { Text = "Delete", Icon = new SymbolIcon(Symbol.Delete), KeyboardAcceleratorTextOverride = "Delete" };
         delete.Click += (_, _) => RemoveBookmark(item);
         menu.Items.Add(rename);
         menu.Items.Add(delete);

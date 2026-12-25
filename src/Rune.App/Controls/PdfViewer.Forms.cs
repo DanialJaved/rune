@@ -105,7 +105,7 @@ public sealed partial class PdfViewer
             return false;
         }
 
-        int page = _layout.PageAt(docPoint.Y);
+        int page = _layout.PageAt(docPoint.X, docPoint.Y);
         if (!_formFields.TryGetValue(page, out var fields))
         {
             EnsureFormFields(page);

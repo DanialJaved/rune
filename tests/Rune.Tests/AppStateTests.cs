@@ -1,3 +1,4 @@
+using Rune.Engine;
 using Rune.Services;
 
 namespace Rune.Tests;
@@ -65,13 +66,14 @@ public class AppStateTests
         {
             var store = new AppStateStore(dir);
             var state = new AppState();
-            state.Remember(@"C:\doc.pdf", "doc.pdf", 12, 1.25, 2, 0.33);
+            state.Remember(@"C:\doc.pdf", "doc.pdf", 12, 1.25, 2, 0.33, ReadingLayout.FacingWithCover);
             state.Session = new SessionState { OpenPaths = [@"C:\doc.pdf"], ActiveIndex = 0 };
             Assert.False(state.Settings.KeepAwakeWhileReading);
             state.Settings.KeepAwakeWhileReading = true;
             store.Save(state);
 
             var reloaded = new AppStateStore(dir).Load();
+            Assert.Equal(ReadingLayout.FacingWithCover, reloaded.Recents[0].LayoutMode);
 
             Assert.True(reloaded.Settings.KeepAwakeWhileReading);
             Assert.Single(reloaded.Recents);

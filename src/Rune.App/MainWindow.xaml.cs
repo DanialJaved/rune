@@ -97,7 +97,6 @@ public sealed partial class MainWindow : Window
             }
 
             args.Cancel = true; // must be set before any await
-            await Task.WhenAll(AllDocumentViews().Select(v => v.Viewer.CommitTextAsync()));
             if (await EnsureSafeToCloseAsync())
             {
                 _closeApproved = true;
@@ -119,6 +118,16 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task<bool> EnsureSafeToCloseAsync()
     {
+        foreach (var tab in Tabs.TabItems.OfType<TabViewItem>().ToArray())
+        {
+            if (tab.Tag is DocumentView open && open.Viewer.HasPendingText && !await open.Viewer.CommitTextAsync())
+            {
+                Tabs.SelectedItem = tab;
+                _showHome = false;
+                UpdateStartPageVisibility();
+                return false;
+            }
+        }
         var dirty = AllDocumentViews().Where(v => v.IsDirty).ToList();
         if (dirty.Count == 0)
         {
@@ -141,7 +150,7 @@ public sealed partial class MainWindow : Window
                 }
                 catch (Exception ex)
                 {
-                    ShowError($"Save failed: {ex.Message}");
+                    ReportSaveFailure(view, ex);
                     return false;
                 }
             }
@@ -290,7 +299,7 @@ public sealed partial class MainWindow : Window
         }
         var viewer = view.Viewer;
         _state.Remember(view.FilePath, view.DisplayName,
-            viewer.CurrentPage, viewer.Zoom, viewer.ViewRotation, viewer.ScrollFraction);
+            viewer.CurrentPage, viewer.Zoom, viewer.ViewRotation, viewer.ScrollFraction, viewer.LayoutMode);
         // The open view owns the truth about bookmarks while it lives.
         if (_state.FindRecent(view.FilePath) is { } entry)
         {
@@ -305,11 +314,15 @@ public sealed partial class MainWindow : Window
         var view = new DocumentView(path);
         _pendingRestore[view] = restore;
         view.OpenSidebarOnLoad = _state.Settings.SidebarOpenByDefault;
+        view.Viewer.SetReadingTool(_state.Settings.UseHandToolByDefault);
         view.Viewer.LinkActivated += Viewer_LinkActivated;
         view.Viewer.NightMode = _state.Settings.NightMode;
         SeedToolStyles(view.Viewer);
         view.Viewer.DocumentEdited += (_, _) => UpdateDirtyIndicator(view);
-        view.Viewer.ActiveToolChanged += (_, tool) => SyncToolButtons(tool);
+        view.Viewer.ActiveToolChanged += (_, tool) =>
+        {
+            if (view == CurrentView) SyncToolButtons(tool);
+        };
         view.Viewer.StampPlaced += (_, widthPt) =>
         {
             // Which setting this lands in depends on what was armed, and the
@@ -337,7 +350,7 @@ public sealed partial class MainWindow : Window
                 UpdateToolbarForActive(); // page count / current page changed
             }
         };
-        view.PageOpFailed += (_, message) => ShowError(message);
+        view.PageOpFailed += (_, message) => view.ShowNotice(view.DisplayName, message, InfoBarSeverity.Error);
         view.ExtractRequested += (_, _) => _ = ExtractPagesAsync(view);
         view.UndoStateChanged += (_, _) =>
         {
@@ -383,6 +396,8 @@ public sealed partial class MainWindow : Window
             restore = new RecentFile
             {
                 Path = path, Zoom = zoom, Rotation = restore?.Rotation ?? 0,
+                LayoutMode = restore?.LayoutMode ?? ReadingLayout.Single,
+                PageIndex = restore?.PageIndex ?? 0,
                 ScrollFraction = restore?.ScrollFraction ?? 0
             };
         }
@@ -414,7 +429,7 @@ public sealed partial class MainWindow : Window
 
         if (view.LoadError is null)
         {
-            view.LoadBookmarks(_state.FindRecent(view.FilePath)?.Bookmarks ?? []);
+            view.LoadBookmarks(_state.BookmarksFor(view.FilePath));
         }
         if (view.LoadError is { } error && view == CurrentView)
         {
@@ -463,8 +478,11 @@ public sealed partial class MainWindow : Window
 
     private async Task CloseTabWithPromptAsync(TabViewItem tab)
     {
-        if (tab.Tag is DocumentView openView)
-            await openView.Viewer.CommitTextAsync();
+        if (tab.Tag is DocumentView openView && !await openView.Viewer.CommitTextAsync())
+        {
+            Tabs.SelectedItem = tab;
+            return;
+        }
         if (tab.Tag is DocumentView { IsDirty: true } dirtyView)
         {
             var choice = await PromptSaveChangesAsync(dirtyView.DisplayName);
@@ -480,7 +498,7 @@ public sealed partial class MainWindow : Window
                 }
                 catch (Exception ex)
                 {
-                    ShowError($"Save failed: {ex.Message}");
+                    ReportSaveFailure(dirtyView, ex);
                     return;
                 }
             }
@@ -494,7 +512,7 @@ public sealed partial class MainWindow : Window
         var dialog = new ContentDialog
         {
             Title = $"Save changes to {name}?",
-            Content = "The document has unsaved annotations.",
+            Content = "Closing without saving will discard your changes.",
             PrimaryButtonText = "Save",
             SecondaryButtonText = "Don't save",
             CloseButtonText = "Cancel",
@@ -820,6 +838,18 @@ public sealed partial class MainWindow : Window
     private void ZoomOutButton_Click(object sender, RoutedEventArgs e) => _activeViewer?.ZoomOut();
     private void RotateButton_Click(object sender, RoutedEventArgs e) => _activeViewer?.RotateClockwise();
     private void RotateLeftButton_Click(object sender, RoutedEventArgs e) => _activeViewer?.RotateCounterClockwise();
+    private void Facing_Click(object sender, RoutedEventArgs e)
+        => SetReadingLayout(FacingItem.IsChecked ? ReadingLayout.Facing : ReadingLayout.Single);
+
+    private void Cover_Click(object sender, RoutedEventArgs e)
+        => SetReadingLayout(CoverItem.IsChecked ? ReadingLayout.FacingWithCover : ReadingLayout.Facing);
+
+    private void SetReadingLayout(ReadingLayout mode)
+    {
+        _activeViewer?.SetReadingLayout(mode);
+        UpdateFitToggles();
+    }
+
     private void FitWidthButton_Click(object sender, RoutedEventArgs e) => SetFitMode(FitMode.FitWidth);
     private void FitPageButton_Click(object sender, RoutedEventArgs e) => SetFitMode(FitMode.FitPage);
     private void SaveButton_Click(object sender, RoutedEventArgs e) => _ = SaveActiveAsync();
@@ -945,6 +975,9 @@ public sealed partial class MainWindow : Window
     {
         bool fitWidth = _activeViewer?.FitMode == FitMode.FitWidth;
         bool fitPage = _activeViewer?.FitMode == FitMode.FitPage;
+        FacingItem.IsChecked = _activeViewer?.LayoutMode is ReadingLayout.Facing or ReadingLayout.FacingWithCover;
+        CoverItem.IsEnabled = FacingItem.IsChecked;
+        CoverItem.IsChecked = _activeViewer?.LayoutMode == ReadingLayout.FacingWithCover;
         FitWidthButton.IsChecked = fitWidth;
         FitPageButton.IsChecked = fitPage;
         FitWidthItem.IsChecked = fitWidth;   // ToggleMenuFlyoutItem.IsChecked is bool,
@@ -1137,11 +1170,27 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void ReportSaveFailure(DocumentView view, Exception error)
+    {
+        if (error is RecoveryException recovery)
+        {
+            view.ShowRecovery($"Couldn’t replace {view.DisplayName}", recovery.Message,
+                "Open recovery file", () => OpenOrActivate(recovery.RecoveryPath));
+        }
+        else view.ShowNotice($"Couldn’t save {view.DisplayName}", error.Message, InfoBarSeverity.Error);
+        if (CurrentView != view || _showHome)
+        {
+            _showHome = false;
+            Tabs.SelectedItem = Tabs.TabItems.OfType<TabViewItem>().FirstOrDefault(t => ReferenceEquals(t.Tag, view));
+            UpdateStartPageVisibility();
+        }
+    }
+
     private Task SaveActiveAsync() => SaveViewAsync(CurrentView);
 
     private async Task SaveViewAsync(DocumentView? view)
     {
-        if (view is not null) await view.Viewer.CommitTextAsync();
+        if (view is not null && !await view.Viewer.CommitTextAsync()) return;
         if (view is not { IsDirty: true })
         {
             return;
@@ -1153,9 +1202,12 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError($"Save failed: {ex.Message}");
+            ReportSaveFailure(view, ex);
         }
     }
+
+    private bool IsOpenDestination(string path) =>
+        AllDocumentViews().Any(v => StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(v.FilePath), Path.GetFullPath(path)));
 
     private async Task SaveAsActiveAsync()
     {
@@ -1164,7 +1216,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        await view.Viewer.CommitTextAsync();
+        if (!await view.Viewer.CommitTextAsync()) return;
         var picked = await FilePickerHost.PickSaveAsync(
             WinRT.Interop.WindowNative.GetWindowHandle(this),
             Path.GetFileNameWithoutExtension(view.FilePath),
@@ -1185,6 +1237,11 @@ public sealed partial class MainWindow : Window
             await SaveViewAsync(view); // The active tab may have changed while picking.
             return;
         }
+        if (IsOpenDestination(file.Path))
+        {
+            view.ShowNotice(null, "Choose another destination. This PDF is already open in Rune.", InfoBarSeverity.Error);
+            return;
+        }
 
         try
         {
@@ -1197,7 +1254,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError($"Save As failed: {ex.Message}");
+            view.ShowNotice("Save As failed", ex.Message, InfoBarSeverity.Error);
         }
     }
 
@@ -1229,7 +1286,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task ExtractPagesAsync(DocumentView view)
     {
-        if (view.SelectedPageCount == 0 || !view.IsDocumentLoaded)
+        if (view.SelectedPageCount == 0 || !view.IsDocumentLoaded || !await view.Viewer.CommitTextAsync())
         {
             return;
         }
@@ -1251,17 +1308,16 @@ public sealed partial class MainWindow : Window
 
         // Writing over the document being read from would pull the file out from
         // under the open handle mid-export.
-        if (string.Equals(file.Path, view.FilePath, StringComparison.OrdinalIgnoreCase))
+        if (IsOpenDestination(file.Path))
         {
-            ShowError("Pick a different file: extracting over the open document would overwrite it.");
+            ShowError("Choose another destination. This PDF is already open in Rune.");
             return;
         }
 
         int count = view.SelectedPageCount;
         if (await view.ExtractSelectedPagesAsync(file.Path))
         {
-            // Not ShowError: this succeeded, so it gets success semantics.
-            ShowNotice(
+            view.ShowNotice(null,
                 $"Extracted {count} page{(count == 1 ? "" : "s")} to {file.Name}.",
                 InfoBarSeverity.Success);
         }
@@ -1287,12 +1343,16 @@ public sealed partial class MainWindow : Window
 
     private void PrintButton_Click(object sender, RoutedEventArgs e) => _ = PrintAsync();
 
-    private async Task PrintAsync()
+    private Task PrintAsync() => PrintViewAsync(CurrentView);
+
+    private async Task PrintViewAsync(DocumentView? target)
     {
-        if (CurrentView is not { IsDocumentLoaded: true, LoadError: null } view || view.Viewer.Document is not { } document)
+        if (target is not { IsDocumentLoaded: true, LoadError: null } view || view.Viewer.Document is not { } document)
         {
             return;
         }
+        if (!await view.Viewer.CommitTextAsync()) return;
+        view.Viewer.KillFormFocus();
         if (!PrintService.IsSupported)
         {
             ShowError("Printing is not supported on this device.");
@@ -1302,11 +1362,12 @@ public sealed partial class MainWindow : Window
         try
         {
             _printService ??= new PrintService(WinRT.Interop.WindowNative.GetWindowHandle(this));
-            await _printService.ShowAsync(document, $"{view.DisplayName} — Rune", view.Viewer.WorkQueue);
+            await _printService.ShowAsync(document, $"{view.DisplayName} — Rune", view.Viewer.WorkQueue,
+                message => view.ShowRecovery($"Printing {view.DisplayName}", message, "Retry printing", () => _ = PrintViewAsync(view)));
         }
         catch (Exception ex)
         {
-            ShowError($"Printing failed: {ex.Message}");
+            view.ShowNotice("Printing failed", ex.Message, InfoBarSeverity.Error);
         }
     }
 
@@ -1328,6 +1389,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (!await view.Viewer.CommitTextAsync()) return;
         // A field being typed into holds its value in the widget until focus
         // leaves it, so without this the copy goes out a keystroke behind —
         // the same reason SaveAs kills focus before serializing.
@@ -1345,7 +1407,7 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             ErrorLog.Default.Write(nameof(MainWindow), ex);
-            ShowError($"Sharing failed: {ex.Message}");
+            view.ShowNotice("Sharing failed", ex.Message, InfoBarSeverity.Error);
         }
     }
 
@@ -1480,73 +1542,90 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ReportProblemMenuItem_Click(object sender, RoutedEventArgs e) => _ = ShowReportProblemAsync();
-
-    /// <summary>
-    /// Rune has no telemetry and makes no network requests, by design. That
-    /// means a crash reaches nobody unless the user carries it out by hand, and
-    /// until now nothing in the app said where the log even was. This shows the
-    /// details a useful report needs and opens the two places to get them.
-    /// </summary>
-    private async Task ShowReportProblemAsync()
+    private static Expander SettingsSection(string title, StackPanel body) => new()
     {
-        string logPath = ErrorLog.Default.Path_;
-        bool haveLog = File.Exists(logPath);
+        Header = title,
+        Content = body,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+    };
 
-        var panel = new StackPanel { Spacing = 12, MinWidth = 420 };
-        panel.Children.Add(new TextBlock
+    private static Expander BuildHelpSection()
+    {
+        string summary = $"Rune {CurrentVersion} ({(IsPackaged ? "Store" : "portable")})\n" +
+            $"Windows {Environment.OSVersion.Version} · {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}";
+        var help = new StackPanel { Spacing = 8 };
+        help.Children.Add(new TextBlock
         {
+            Text = "Reports and feedback open a public GitHub issue. Review what you share. Rune sends no documents or logs.",
             TextWrapping = TextWrapping.Wrap,
-            Text = "Rune collects nothing and sends nothing anywhere, so bug reports only "
-                 + "arrive if you send them. Open an issue on GitHub and paste in the details below.",
         });
-
-        // Selectable, because the point is to paste this into an issue.
-        var details = new StackPanel { Spacing = 4 };
-        foreach (var (label, value) in new (string, string)[]
+        help.Children.Add(new TextBlock { Text = summary, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap });
+        var copy = new Button { Content = "Copy system details" };
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        copy.Click += (_, _) =>
         {
-            ("Rune", $"{CurrentVersion} ({(IsPackaged ? "Store" : "portable")})"),
-            ("Windows", Environment.OSVersion.Version.ToString()),
-            ("Architecture", System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString()),
+            try
+            {
+                var data = new DataPackage();
+                data.SetText(summary);
+                Clipboard.SetContent(data);
+                status.Text = "System details copied.";
+            }
+            catch { status.Text = "Clipboard unavailable. Select the details above to copy them."; }
+        };
+        help.Children.Add(copy);
+        help.Children.Add(status);
+        const string issues = "https://github.com/DanialJaved/rune/issues/new";
+        help.Children.Add(new HyperlinkButton { Content = "Report a problem", NavigateUri = new Uri(issues) });
+        help.Children.Add(new HyperlinkButton { Content = "Send feedback", NavigateUri = new Uri(issues + "?title=Feedback%3A%20") });
+        if (File.Exists(ErrorLog.Default.Path_))
+        {
+            var log = new Button { Content = "Show local log folder" };
+            log.Click += async (_, _) =>
+            {
+                try { await Launcher.LaunchFolderPathAsync(Path.GetDirectoryName(ErrorLog.Default.Path_)!); }
+                catch { status.Text = "Couldn’t open the log folder."; }
+            };
+            help.Children.Add(log);
+            help.Children.Add(new TextBlock { Text = "Logs may contain file names and paths. Remove them before sharing.", TextWrapping = TextWrapping.Wrap });
+        }
+        return SettingsSection("Help and feedback", help);
+    }
+
+    private static Expander BuildAboutSection()
+    {
+        var about = new StackPanel { Spacing = 6 };
+        var build = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+        about.Children.Add(new TextBlock
+        {
+            Text = $"Rune {CurrentVersion} · {(IsPackaged ? "Microsoft Store" : "Portable")}\nBuild {build} · GNU GPL v3",
+            TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+        });
+        about.Children.Add(new TextBlock
+        {
+            Text = "Your PDFs stay on your device. Rune stores reading preferences, recent files and bookmarks locally.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        var links = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 4) };
+        foreach (var (label, file) in new[]
+        {
+            ("License", "LICENSE"),
+            ("Third-party notices", "THIRD-PARTY-NOTICES.md"),
+            ("Privacy policy", "PRIVACY.md"),
         })
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            row.Children.Add(new TextBlock { Text = label, Opacity = 0.6, MinWidth = 110 });
-            row.Children.Add(new TextBlock { Text = value, IsTextSelectionEnabled = true });
-            details.Children.Add(row);
+            if (links.Inlines.Count != 0)
+                links.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "     " });
+            var link = new Microsoft.UI.Xaml.Documents.Hyperlink
+            {
+                NavigateUri = new Uri($"https://github.com/DanialJaved/rune/blob/main/{file}"),
+            };
+            link.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = label });
+            links.Inlines.Add(link);
         }
-        panel.Children.Add(details);
-
-        panel.Children.Add(new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.7,
-            Text = haveLog
-                ? $"Errors are logged to {logPath}. Attach it if the problem was a crash."
-                : $"Nothing has been logged yet. If Rune misbehaves, errors appear in {logPath}.",
-        });
-
-        var dialog = new ContentDialog
-        {
-            Title = "Report a problem",
-            Content = panel,
-            PrimaryButtonText = "Open issue tracker",
-            SecondaryButtonText = haveLog ? "Show the log" : null,
-            CloseButtonText = "Close",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-
-        var result = await ShowDialogAsync(dialog);
-        if (result == ContentDialogResult.Primary)
-        {
-            await Launcher.LaunchUriAsync(new Uri("https://github.com/DanialJaved/rune/issues/new"));
-        }
-        else if (result == ContentDialogResult.Secondary && haveLog)
-        {
-            // Select the file in Explorer rather than opening it: the log is
-            // plain text, but what the user needs is to find and attach it.
-            await Launcher.LaunchFolderPathAsync(Path.GetDirectoryName(logPath));
-        }
+        about.Children.Add(links);
+        return SettingsSection("About Rune", about);
     }
 
     private async void SettingsButton_Click(object sender, RoutedEventArgs e)
@@ -1563,25 +1642,51 @@ public sealed partial class MainWindow : Window
         var vimCheck = new CheckBox { Content = "Keyboard navigation (j/k scroll, gg/G first/last page, n next hit)", IsChecked = _state.Settings.VimKeys };
 
         var awakeCheck = new CheckBox { Content = "Keep the screen awake while reading", IsChecked = _state.Settings.KeepAwakeWhileReading };
-        var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(new TextBlock { Text = "Theme", Opacity = 0.7 });
+        themeBox.Header = "Theme";
+        var reading = new ComboBox
+        {
+            Header = "Default reading tool",
+            ItemsSource = new[] { "Hand", "Select text" },
+            SelectedIndex = _state.Settings.UseHandToolByDefault ? 0 : 1,
+            MinWidth = 160,
+        };
+        var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(themeBox);
         panel.Children.Add(restoreCheck);
-        panel.Children.Add(sidebarCheck);
-        panel.Children.Add(awakeCheck);
         panel.Children.Add(thumbsCheck);
-        panel.Children.Add(vimCheck);
-        panel.Children.Add(new TextBlock
+        var readingPanel = new StackPanel { Spacing = 6 };
+        readingPanel.Children.Add(reading);
+        readingPanel.Children.Add(new TextBlock
         {
-            Text = $"Rune {CurrentVersion}",
-            Opacity = 0.5,
-            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            Text = "Applies to new and reopened tabs. Right-click a page to switch tools in that tab.",
+            TextWrapping = TextWrapping.Wrap,
         });
+        readingPanel.Children.Add(sidebarCheck);
+        readingPanel.Children.Add(awakeCheck);
+        readingPanel.Children.Add(vimCheck);
+        // Keep every section discoverable on short screens. Collapsing a
+        // section retains its controls, including any unsaved preferences.
+        var sections = new[] { SettingsSection("Reading", readingPanel), BuildHelpSection(), BuildAboutSection() };
+        foreach (var section in sections)
+        {
+            section.Expanding += (_, _) =>
+            {
+                foreach (var other in sections)
+                    if (!ReferenceEquals(section, other)) other.IsExpanded = false;
+                section.DispatcherQueue.TryEnqueue(() => section.StartBringIntoView());
+            };
+            panel.Children.Add(section);
+        }
 
         var dialog = new ContentDialog
         {
             Title = "Settings",
-            Content = panel,
+            Content = new ScrollViewer
+            {
+                Content = panel,
+                MaxHeight = Math.Max(180, Content.XamlRoot.Size.Height - 220),
+                HorizontalScrollMode = ScrollMode.Disabled,
+            },
             PrimaryButtonText = "Save",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
@@ -1589,6 +1694,7 @@ public sealed partial class MainWindow : Window
 
         if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
         {
+            _state.Settings.UseHandToolByDefault = reading.SelectedIndex == 0;
             _state.Settings.Theme = themeBox.SelectedItem as string ?? "System";
             _state.Settings.RestoreSession = restoreCheck.IsChecked == true;
             _state.Settings.SidebarOpenByDefault = sidebarCheck.IsChecked == true;
@@ -1733,9 +1839,14 @@ public sealed partial class MainWindow : Window
             commands.AddRange(
             [
                 new("Find in document", "Ctrl+F", ShowFindBar),
+                new("Underline selection", "Ctrl+U", () => viewer.MarkupSelection(MarkupKind.Underline)),
+                new("Strike out selection", "Ctrl+Shift+X", () => viewer.MarkupSelection(MarkupKind.Strikeout)),
                 new("Highlight selection", "Ctrl+H", () => viewer.MarkupSelection(MarkupKind.Highlight)),
                 new("Draw (toggle pen)", "Ctrl+E", TogglePenTool),
-                new("Highlighter tool", "", () => SetActiveTool(AnnotationTool.Highlighter)),
+                new("Hand tool", "Alt+H", () => viewer.SetReadingTool(true)),
+                new("Select text tool", "Alt+V", () => viewer.SetReadingTool(false)),
+                new("Toggle sticky note", "Ctrl+6", () => ToolButton_Click(AnnotationTool.Note)),
+                new("Toggle highlighter", "Ctrl+Shift+H", () => ToolButton_Click(AnnotationTool.Highlighter)),
                 new("Type on the page", "", () => SetActiveTool(AnnotationTool.Text)),
                 new("Go to page", "Ctrl+G", FocusPageNumber),
                 new("Next tab", "Ctrl+Tab", () => CycleTab(false)),
@@ -1764,6 +1875,9 @@ public sealed partial class MainWindow : Window
                 new("Actual size", "Ctrl+1", () => viewer.SetZoom(1.0)),
                 new("Fit width", "Ctrl+2", () => SetFitMode(FitMode.FitWidth)),
                 new("Fit page", "Ctrl+0", () => SetFitMode(FitMode.FitPage)),
+                new("Single column", "", () => SetReadingLayout(ReadingLayout.Single)),
+                new("Facing pages", "", () => SetReadingLayout(ReadingLayout.Facing)),
+                new("Facing pages with separate cover", "", () => SetReadingLayout(ReadingLayout.FacingWithCover)),
                 new("Rotate clockwise", "Ctrl+R", viewer.RotateClockwise),
                 new("Close tab", "Ctrl+W", CloseCurrentTab),
             ]);
@@ -1871,7 +1985,7 @@ public sealed partial class MainWindow : Window
         card.Thumbnail = bitmap;
     }
 
-    private void RecentThumbs_ItemClick(object sender, ItemClickEventArgs e)
+    private async void RecentThumbs_ItemClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is RecentCard card)
         {
@@ -1881,9 +1995,29 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                ShowError($"File not found: {card.Path}");
-                _state.Recents.RemoveAll(r => r.Path == card.Path);
-                PopulateRecents();
+                var choice = await ShowDialogAsync(new ContentDialog
+                {
+                    Title = "Can’t find this PDF",
+                    Content = $"Select the same document in its new location to keep your bookmarks and reading position.\n\n{card.Path}",
+                    PrimaryButtonText = "Locate file…",
+                    CloseButtonText = "Keep entry",
+                });
+                if (choice != ContentDialogResult.Primary) return;
+                var picked = await FilePickerHost.PickOpenAsync(WinRT.Interop.WindowNative.GetWindowHandle(this), ".pdf");
+                if (picked.Failed) WindowNotice.Show(null, FilePickerHost.FailureMessage, InfoBarSeverity.Error);
+                if (picked.File is not { } file) return;
+                if (!StringComparer.OrdinalIgnoreCase.Equals(file.Path, card.Path))
+                {
+                    if (!_state.RelocateRecent(card.Path, file.Path))
+                    {
+                        WindowNotice.Show(null, "That PDF already has reading history. Both entries have been kept.", InfoBarSeverity.Warning);
+                        return;
+                    }
+                    _thumbnails.Forget(card.Path);
+                    _store.Save(_state);
+                    PopulateRecents();
+                }
+                OpenOrActivate(file.Path);
             }
         }
     }
@@ -1903,7 +2037,7 @@ public sealed partial class MainWindow : Window
         }
         e.Handled = true;
 
-        var forget = new MenuFlyoutItem { Text = "Remove from recents" };
+        var forget = new MenuFlyoutItem { Text = "Remove from recents", Icon = new SymbolIcon(Symbol.Remove) };
         // Bookmarks hang off the recent entry, so forgetting the file forgets
         // them. Say so rather than discovering it later.
         int bookmarks = _state.FindRecent(card.Path)?.Bookmarks.Count ?? 0;
@@ -1922,10 +2056,24 @@ public sealed partial class MainWindow : Window
             PopulateRecents();
         };
 
-        var forgetAll = new MenuFlyoutItem { Text = "Clear all recent documents" };
-        forgetAll.Click += (_, _) =>
+        var forgetAll = new MenuFlyoutItem { Text = "Clear all recent documents", Icon = new SymbolIcon(Symbol.Clear) };
+        forgetAll.Click += async (_, _) =>
         {
-            _state.ForgetAllRecents();
+            int count = _state.Recents.Sum(r => r.Bookmarks.Count) + _state.SavedBookmarks.Values.Sum(list => list.Count);
+            var choice = await ShowDialogAsync(new ContentDialog
+            {
+                Title = "Clear recent documents?",
+                Content = $"Remove {_state.Recents.Count} recent entries and their thumbnails. Your PDFs stay on disk." +
+                    (count > 0 ? $"\n\nRune has {count} saved bookmarks. Keeping them also retains the paths of bookmarked files." : ""),
+                PrimaryButtonText = count > 0 ? "Keep bookmarks" : "Clear history",
+                SecondaryButtonText = count > 0 ? "Also delete bookmarks" : null,
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+            });
+            if (choice == ContentDialogResult.None) return;
+            _state.ForgetAllRecents(keepBookmarks: choice == ContentDialogResult.Primary);
+            if (choice == ContentDialogResult.Secondary)
+                foreach (var open in AllDocumentViews()) open.ClearBookmarks();
             _closedTabs.Clear();
             _thumbnails.ForgetAll();
             _store.Save(_state);
@@ -2004,10 +2152,22 @@ public sealed partial class MainWindow : Window
         AddAccelerator(VirtualKey.A, VirtualKeyModifiers.Control,
             () => _ = _activeViewer?.SelectCurrentPageTextAsync(), skipWhenTextInputFocused: true);
         AddAccelerator(VirtualKey.F, VirtualKeyModifiers.Control, ShowFindBar);
+        AddAccelerator(VirtualKey.F10, VirtualKeyModifiers.Shift, () => _activeViewer?.ShowReadingMenu(), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.Application, VirtualKeyModifiers.None, () => _activeViewer?.ShowReadingMenu(), skipWhenTextInputFocused: true);
         AddAccelerator(VirtualKey.F3, VirtualKeyModifiers.None, () => StepHit(+1));
         AddAccelerator(VirtualKey.F3, VirtualKeyModifiers.Shift, () => StepHit(-1));
         AddAccelerator(VirtualKey.P, VirtualKeyModifiers.Control, () => _ = PrintAsync());
         AddAccelerator(VirtualKey.D, VirtualKeyModifiers.Control, () => _ = ShowPropertiesAsync());
+        AddAccelerator(VirtualKey.H, VirtualKeyModifiers.Menu,
+            () => _activeViewer?.SetReadingTool(true), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.V, VirtualKeyModifiers.Menu,
+            () => _activeViewer?.SetReadingTool(false), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.X, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
+            () => _activeViewer?.MarkupSelection(MarkupKind.Strikeout), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.H, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
+            () => ToolButton_Click(AnnotationTool.Highlighter), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.Number6, VirtualKeyModifiers.Control,
+            () => ToolButton_Click(AnnotationTool.Note), skipWhenTextInputFocused: true);
         AddAccelerator(VirtualKey.H, VirtualKeyModifiers.Control, () => _activeViewer?.MarkupSelection(MarkupKind.Highlight), skipWhenTextInputFocused: true);
         AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control, () => OpenButton_Click(this, null!), requiresDocument: false);
         AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, ReopenClosedTab, requiresDocument: false);
@@ -2128,7 +2288,12 @@ public sealed partial class MainWindow : Window
                 return;
             }
             if (requiresDocument && (_showHome || _activeViewer is null)) return;
-            if (key is VirtualKey.A or VirtualKey.Delete && CurrentView?.IsThumbListFocused() == true)
+            if (_activeViewer?.TryPageMenuShortcut(key, modifiers) == true)
+            {
+                args.Handled = true;
+                return;
+            }
+            if (key is VirtualKey.A or VirtualKey.Delete or VirtualKey.Application or VirtualKey.F10 && CurrentView?.IsSidebarListFocused() == true)
                 return; // the ListView owns selection and page deletion
             switch (ReadingShortcuts.Route(_activeViewer?.IsEditingText == true,
                 _activeViewer?.IsFormFieldFocused == true, IsTextInputFocused(),
@@ -2554,7 +2719,8 @@ public sealed partial class MainWindow : Window
             // so the user types into them and nothing happens.
             view.ShowNotice(
                 "XFA form",
-                "This document uses an XFA form, which Rune cannot fill. Adobe Acrobat can open it.",
+                "Rune cannot fill this XFA form." + (view.SignatureCount > 0 ?
+                    " It also contains digital signatures. Saving changes can invalidate them. Rune does not verify signatures." : ""),
                 InfoBarSeverity.Warning,
                 dismissKey: "xfa");
             return;
@@ -2565,8 +2731,8 @@ public sealed partial class MainWindow : Window
         {
             view.ShowNotice(
                 signatures == 1 ? "Digitally signed" : $"{signatures} digital signatures",
-                "Rune does not verify signatures. Open Signature details to see what it can read.",
-                InfoBarSeverity.Informational,
+                "Saving changes can invalidate signatures. Rune does not verify them. Use Save As to keep the original.",
+                InfoBarSeverity.Warning,
                 dismissKey: "signatures");
         }
     }
@@ -2578,6 +2744,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (!await view.Viewer.CommitTextAsync()) return;
         // Flatten is irreversible in the file and clears the undo history, so
         // it always asks — and says plainly what will be lost.
         var confirm = new ContentDialog
@@ -2585,33 +2752,53 @@ public sealed partial class MainWindow : Window
             Title = "Flatten annotations?",
             Content = "Highlights, notes, ink and filled form fields become part of the page. "
                     + "They can no longer be edited, moved or deleted, and this cannot be undone.\n\n"
-                    + "The change is not written to disk until you save.",
-            PrimaryButtonText = "Flatten",
+                    + "Flatten a copy to keep this document editable. Flattening this document clears undo history and takes effect on disk when you save.",
+            PrimaryButtonText = "Flatten a copy…",
+            SecondaryButtonText = "Flatten this document",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,
         };
-        if (await ShowDialogAsync(confirm) != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
+        var choice = await ShowDialogAsync(confirm);
+        if (choice == ContentDialogResult.None) return;
         try
         {
             view.Viewer.KillFormFocus();
-            int changed = await view.FlattenDocumentAsync();
-            UpdateToolbarForActive(); // flatten removes what made the item enabled
-            // Not ShowError: this succeeded. Reporting it through the error
-            // channel gave it a red bar, an error icon and error semantics for
-            // screen readers.
-            ShowNotice(
-                changed == 0
-                    ? "Nothing to flatten."
-                    : $"Flattened {changed} page{(changed == 1 ? "" : "s")}. Save to write the change to disk.",
-                changed == 0 ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
+            string? path = null;
+            FlattenReport? report;
+            if (choice == ContentDialogResult.Primary)
+            {
+                var picked = await FilePickerHost.PickSaveAsync(
+                    WinRT.Interop.WindowNative.GetWindowHandle(this),
+                    Path.GetFileNameWithoutExtension(view.FilePath) + " (flattened)", "PDF document", ".pdf");
+                if (picked.Failed) throw new IOException(FilePickerHost.FailureMessage);
+                if (picked.File is not { } file) return;
+                if (IsOpenDestination(file.Path)) throw new IOException("Choose a destination that is not open in Rune.");
+                path = file.Path;
+                report = await view.Viewer.RunOnRenderThreadAsync(PdfWorkPriority.Interactive,
+                    () => document.SaveFlattenedCopy(file.Path));
+            }
+            else
+            {
+                report = await view.FlattenDocumentAsync();
+                UpdateToolbarForActive();
+            }
+            if (report is null) return;
+            if (report.FailedPages.Count > 0)
+            {
+                var pages = string.Join(", ", report.FailedPages.Take(12));
+                if (report.FailedPages.Count > 12) pages += "…";
+                string result = path != null ? "No copy was saved." : $"{report.Changed} pages changed.";
+                view.ShowNotice("Flatten incomplete", $"Couldn’t flatten pages {pages}. {result}", InfoBarSeverity.Error);
+            }
+            else if (report.Changed == 0)
+                view.ShowNotice(null, "Nothing to flatten.", InfoBarSeverity.Informational);
+            else if (path != null) OpenOrActivate(path);
+            else view.ShowNotice(null, $"Flattened {report.Changed} page{(report.Changed == 1 ? "" : "s")}. Save to write the changes.",
+                InfoBarSeverity.Success);
         }
         catch (Exception ex)
         {
-            ShowError($"Flatten failed: {ex.Message}");
+            view.ShowNotice("Flatten failed", ex.Message, InfoBarSeverity.Error);
         }
     }
 

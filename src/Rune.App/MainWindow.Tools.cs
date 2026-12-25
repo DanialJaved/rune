@@ -143,7 +143,7 @@ public sealed partial class MainWindow
                 HorizontalAlignment = HorizontalAlignment.Stretch,
             };
             AutomationProperties.SetName(import, "Import a signature image");
-            ToolTipService.SetToolTip(import, "Use a photo or scan of your signature; the paper is removed for you");
+            ToolTipService.SetToolTip(import, "Import a signature and remove the paper background");
             import.Click += async (_, _) =>
             {
                 panel.Flyout.Hide();
@@ -301,7 +301,7 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         AutomationProperties.SetName(stop, "Put the tool away");
-        ToolTipService.SetToolTip(stop, "Esc");
+        ToolTipService.SetToolTip(stop, "Finish using this tool");
         stop.Click += (_, _) =>
         {
             SetActiveTool(AnnotationTool.None);

@@ -5,12 +5,12 @@ namespace Rune.Controls;
 ///
 /// Exactly one is active at a time, Snipping-Tool style: picking a tool changes
 /// what dragging on the page does and stays armed until another tool is picked
-/// or Esc is pressed. <see cref="None"/> is ordinary reading, where a drag
-/// selects text.
+/// or Esc is pressed. <see cref="None"/> is ordinary reading, using the
+/// tab’s Hand or Select text preference.
 /// </summary>
 public enum AnnotationTool
 {
-    /// <summary>Reading. Drag selects text.</summary>
+    /// <summary>Reading. Mouse drag uses the current reading tool.</summary>
     None,
 
     /// <summary>Freehand ink. Drag draws a stroke.</summary>

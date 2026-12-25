@@ -70,7 +70,12 @@ public sealed partial class MainWindow
         viewer.TextEditingChanged += Viewer_TextEditingChanged;
         // Placing a box is a one-shot action, like a sticky note: the tool drops
         // after it commits rather than arming the next click as another box.
-        viewer.TextCommitted += (_, _) => SetActiveTool(AnnotationTool.None);
+        viewer.TextCommitted += (_, _) =>
+        {
+            if (viewer.ActiveTool != AnnotationTool.Text) return;
+            if (viewer == _activeViewer) SetActiveTool(AnnotationTool.None);
+            else viewer.ActiveTool = AnnotationTool.None;
+        };
     }
 
     private void DetachTextTool(PdfViewer viewer) =>
@@ -130,7 +135,7 @@ public sealed partial class MainWindow
             }
         };
         AutomationProperties.SetName(family, "Font");
-        ToolTipService.SetToolTip(family, "Font");
+        ToolTipService.SetToolTip(family, "Choose a font");
 
         var size = new ComboBox { MinWidth = 72, VerticalAlignment = VerticalAlignment.Center };
         foreach (double pt in TextBoxFonts.Sizes)
@@ -145,12 +150,12 @@ public sealed partial class MainWindow
             }
         };
         AutomationProperties.SetName(size, "Font size");
-        ToolTipService.SetToolTip(size, "Size");
+        ToolTipService.SetToolTip(size, "Font size (Ctrl+Shift+> or Ctrl+Shift+<)");
 
         var bold = new ToggleButton { Content = "B", MinWidth = 36, FontWeight = Microsoft.UI.Text.FontWeights.Bold };
         bold.Click += (_, _) => Restyle(s => s with { Bold = bold.IsChecked == true });
         AutomationProperties.SetName(bold, "Bold");
-        ToolTipService.SetToolTip(bold, "Bold");
+        ToolTipService.SetToolTip(bold, "Bold (Ctrl+B)");
 
         var italic = new ToggleButton
         {
@@ -185,7 +190,7 @@ public sealed partial class MainWindow
         foreach (var (align, label) in new (TextAlign, string)[]
         {
             (TextAlign.Left, "Align left (Ctrl+L)"),
-            (TextAlign.Center, "Centre (Ctrl+E)"),
+            (TextAlign.Center, "Align center (Ctrl+E)"),
             (TextAlign.Right, "Align right (Ctrl+R)"),
             (TextAlign.Justify, "Justify (Ctrl+J)"),
         })
@@ -417,7 +422,7 @@ public sealed partial class MainWindow
             textBoxAction: ToggleTextBold, formFieldAction: ToggleFieldBold);
         AddAccelerator(VirtualKey.I, Ctrl, ToggleNightMode,
             textBoxAction: ToggleTextItalic, formFieldAction: ToggleFieldItalic);
-        AddAccelerator(VirtualKey.U, Ctrl, action: null,
+        AddAccelerator(VirtualKey.U, Ctrl, () => _activeViewer?.MarkupSelection(MarkupKind.Underline),
             textBoxAction: ToggleTextUnderline);
 
         AddAccelerator(VirtualKey.E, Ctrl, TogglePenTool,
