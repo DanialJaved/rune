@@ -1601,10 +1601,10 @@ public sealed partial class MainWindow : Window
             Text = "Rune is free and open source. If you enjoy using it, you can support development, leave a review or share it with others.",
             TextWrapping = TextWrapping.Wrap,
         });
-        // The website owns payment links. No account data or payment SDK in the reader.
+        // Ko-fi handles payment methods outside the reader.
         foreach (var (label, url) in new[]
         {
-            ("Ways to support Rune", "https://danialjaved.github.io/rune/#support"),
+            ("Support Rune on Ko-fi", "https://ko-fi.com/danialjaved"),
             ("Review on Microsoft Store", "https://apps.microsoft.com/detail/9NH37840QDM6"),
             ("Star on GitHub", "https://github.com/DanialJaved/rune"),
         })
