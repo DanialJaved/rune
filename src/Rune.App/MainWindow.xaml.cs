@@ -52,6 +52,8 @@ public sealed partial class MainWindow : Window
         SizeChanged += (_, _) => UpdateCaptionClearance();
 
         _state = _store.Load();
+        TipLink.NavigateUri = SupportUri;
+        TipLink.Click += (_, _) => SupportReminder.IsOpen = false;
         ApplyTheme(_state.Settings.Theme);
         NightButton.IsChecked = _state.Settings.NightMode;
 
@@ -225,6 +227,8 @@ public sealed partial class MainWindow : Window
         try
         {
             await RestoreSessionAsync();
+            _startupComplete = true;
+            DispatcherQueue.TryEnqueue(MaybeShowSupportReminder);
 #if RUNE_BENCHMARK
             if (StateDirOverride is not null) await BenchmarkAsync(StateDirOverride);
 #endif
@@ -605,7 +609,12 @@ public sealed partial class MainWindow : Window
         Toolbar.Visibility = showDocument ? Visibility.Visible : Visibility.Collapsed;
         ZoomPill.Visibility = showDocument ? Visibility.Visible : Visibility.Collapsed;
         if (!hasTabs) Title = "Rune";
-        if (!showDocument) { HideFindBar(); PopulateRecents(); }
+        if (!showDocument)
+        {
+            HideFindBar();
+            PopulateRecents();
+            MaybeShowSupportReminder();
+        }
         else RecentThumbs.ItemsSource = null;
         UpdateReadingPower();
     }
@@ -1591,7 +1600,9 @@ public sealed partial class MainWindow : Window
         help.Children.Add(status);
         const string issues = "https://github.com/DanialJaved/rune/issues/new";
         help.Children.Add(new HyperlinkButton { Content = "Report a problem", NavigateUri = new Uri(issues) });
-        help.Children.Add(new HyperlinkButton { Content = "Send feedback", NavigateUri = new Uri(issues + "?title=Feedback%3A%20") });
+        help.Children.Add(new HyperlinkButton { Content = "Feedback / Request a feature",
+            NavigateUri = new Uri(issues + "?body=" + Uri.EscapeDataString(
+                "What would you like to share or see added to Rune?\n\nHow would that help you read or edit PDFs?\n")) });
         if (File.Exists(ErrorLog.Default.Path_))
         {
             var log = new Button { Content = "Show local log folder" };
@@ -1606,7 +1617,25 @@ public sealed partial class MainWindow : Window
         return SettingsSection("Help and feedback", help);
     }
 
-    private static Expander BuildSupportSection()
+    private static readonly Uri SupportUri = new("https://ko-fi.com/danialjaved");
+    private bool _startupComplete;
+
+    private void MaybeShowSupportReminder()
+    {
+        if (!_startupComplete || _closed || Presenting || StartPage.Visibility != Visibility.Visible ||
+            !_state.Settings.TryShowSupportReminder(DateTime.UtcNow)) return;
+        _store.Save(_state);
+        SupportReminder.IsOpen = true;
+    }
+
+    private void DisableReminders_Click(object sender, RoutedEventArgs e)
+    {
+        _state.Settings.WeeklySupportReminder = false;
+        SupportReminder.IsOpen = false;
+        _store.Save(_state);
+    }
+
+    private static Expander BuildSupportSection(CheckBox reminders)
     {
         var support = new StackPanel { Spacing = 6 };
         support.Children.Add(new TextBlock
@@ -1617,11 +1646,12 @@ public sealed partial class MainWindow : Window
         // Ko-fi handles payment methods outside the reader.
         foreach (var (label, url) in new[]
         {
-            ("Support Rune on Ko-fi", "https://ko-fi.com/danialjaved"),
+            ("Support Rune on Ko-fi", SupportUri.AbsoluteUri),
             ("Review on Microsoft Store", "https://apps.microsoft.com/detail/9NH37840QDM6"),
             ("Star on GitHub", "https://github.com/DanialJaved/rune"),
         })
             support.Children.Add(new HyperlinkButton { Content = label, NavigateUri = new Uri(url) });
+        support.Children.Add(reminders);
         return SettingsSection("Support Rune", support);
     }
 
@@ -1698,7 +1728,12 @@ public sealed partial class MainWindow : Window
         readingPanel.Children.Add(vimCheck);
         // Keep every section discoverable on short screens. Collapsing a
         // section retains its controls, including any unsaved preferences.
-        var sections = new[] { SettingsSection("Reading", readingPanel), BuildHelpSection(), BuildSupportSection(), BuildAboutSection() };
+        var reminders = new CheckBox
+        {
+            Content = "Show a weekly Ko-fi reminder on the start page",
+            IsChecked = _state.Settings.WeeklySupportReminder
+        };
+        var sections = new[] { SettingsSection("Reading", readingPanel), BuildHelpSection(), BuildSupportSection(reminders), BuildAboutSection() };
         foreach (var section in sections)
         {
             section.Expanding += (_, _) =>
@@ -1726,6 +1761,10 @@ public sealed partial class MainWindow : Window
 
         if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
         {
+            if (!_state.Settings.WeeklySupportReminder && reminders.IsChecked == true)
+                _state.Settings.SupportIntervalStartUtc = DateTime.UtcNow;
+            _state.Settings.WeeklySupportReminder = reminders.IsChecked == true;
+            if (!_state.Settings.WeeklySupportReminder) SupportReminder.IsOpen = false;
             _state.Settings.UseHandToolByDefault = reading.SelectedIndex == 0;
             _state.Settings.Theme = themeBox.SelectedItem as string ?? "System";
             _state.Settings.RestoreSession = restoreCheck.IsChecked == true;

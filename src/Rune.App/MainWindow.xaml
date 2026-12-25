@@ -467,6 +467,14 @@
                         HorizontalAlignment="Center"
                         Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                 </StackPanel>
+                <InfoBar Grid.Row="1" x:Name="SupportReminder" VerticalAlignment="Bottom"
+                         HorizontalAlignment="Center" Margin="0,0,0,18" MaxWidth="720"
+                         Title="Enjoying Rune?" Message="Optional tips help keep Rune free and open source.">
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <HyperlinkButton x:Name="TipLink" Content="Support Rune on Ko-fi" />
+                        <Button Content="Don’t remind me again" Click="DisableReminders_Click" />
+                    </StackPanel>
+                </InfoBar>
             </Grid>
 
             <!-- Window-level notices: messages that arrive with no document to

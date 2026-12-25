@@ -38,6 +38,17 @@ public sealed class SessionState
 /// <summary>User preferences, persisted with the rest of the app state.</summary>
 public sealed class AppSettings
 {
+    public bool WeeklySupportReminder { get; set; } = true;
+    public DateTime SupportIntervalStartUtc { get; set; } = DateTime.UtcNow;
+
+    public bool TryShowSupportReminder(DateTime nowUtc)
+    {
+        if (nowUtc < SupportIntervalStartUtc) SupportIntervalStartUtc = nowUtc;
+        if (!WeeklySupportReminder || nowUtc - SupportIntervalStartUtc < TimeSpan.FromDays(7)) return false;
+        SupportIntervalStartUtc = nowUtc;
+        return true;
+    }
+
     public bool UseHandToolByDefault { get; set; } = true;
 
     /// <summary>"System", "Light", or "Dark".</summary>

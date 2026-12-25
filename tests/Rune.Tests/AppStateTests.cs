@@ -6,6 +6,20 @@ namespace Rune.Tests;
 public class AppStateTests
 {
     [Fact]
+    public void WeeklyReminderWaitsSevenDaysAndRespectsOptOut()
+    {
+        var settings = new AppSettings();
+        var start = settings.SupportIntervalStartUtc;
+        Assert.False(settings.TryShowSupportReminder(start));
+        Assert.False(settings.TryShowSupportReminder(start.AddDays(7).AddSeconds(-1)));
+        Assert.True(settings.TryShowSupportReminder(start.AddDays(7)));
+        Assert.False(settings.TryShowSupportReminder(start.AddDays(9)));
+        Assert.True(settings.TryShowSupportReminder(start.AddDays(14)));
+        settings.WeeklySupportReminder = false;
+        Assert.False(settings.TryShowSupportReminder(start.AddYears(1)));
+    }
+
+    [Fact]
     public void Remember_MovesFileToTopAndUpdatesPosition()
     {
         var state = new AppState();
