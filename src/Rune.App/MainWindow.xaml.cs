@@ -2539,7 +2539,8 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (_activeViewer is null || _showHome || IsTextInputFocused())
+        // The highlight menu and color sliders own navigation keys while open.
+        if (_activeViewer is null || _activeViewer.HighlightControlsOpen || _showHome || IsTextInputFocused())
         {
             return;
         }

@@ -1,6 +1,7 @@
 using Microsoft.Graphics.Canvas;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Rune.Engine;
 using Rune.Styles;
@@ -13,6 +14,8 @@ public sealed partial class PdfViewer
 {
     private HighlightHit? _highlight;
     private Flyout? _highlightBar;
+    internal bool HighlightControlsOpen => _highlightBar?.IsOpen == true ||
+        (_highlight != null && _pageMenu?.IsOpen == true);
     private int _highlightRequest;
     private (uint Id, Point Start)? _highlightPress;
 
@@ -70,7 +73,7 @@ public sealed partial class PdfViewer
             {
                 var item = new MenuFlyoutItem { Text = name };
                 if (content is Microsoft.UI.Xaml.Shapes.Ellipse dot)
-                    item.Icon = new FontIcon { Glyph = "●", Foreground = dot.Fill };
+                    item.Icon = new FontIcon { Glyph = "●", FontFamily = new FontFamily("Segoe UI"), Foreground = dot.Fill };
                 item.Click += (_, _) => action();
                 menu.Items.Add(item);
                 return;
@@ -88,7 +91,7 @@ public sealed partial class PdfViewer
                 { Width = 18, Height = 18, Fill = new SolidColorBrush(fill) },
                 () => ApplyHighlight(hit, (color.R, color.G, color.B, hit.Spec.Color.A)));
         }
-        Option("Custom color and opacity…", new SymbolIcon(Symbol.More), () => CustomizeHighlight(hit));
+        Option("Custom color and opacity…", new SymbolIcon(Symbol.More), () => CustomizeHighlight(hit, position));
         Option("Delete highlight", new SymbolIcon(Symbol.Delete), () => ApplyHighlight(hit, null));
         if (context)
         {
@@ -96,45 +99,66 @@ public sealed partial class PdfViewer
             OpenPageMenu(menu, position);
             return true;
         }
-        var boxes = hit.Lines.Select(line => HighlightRect(page, layout.GetPageRect(page), line)).ToArray();
-        double top = boxes.Min(b => b.Top), bottom = boxes.Max(b => b.Bottom);
-        bool above = top - Scroller.VerticalOffset >= 72;
-        var bar = new Flyout
+        ShowHighlightFlyout(hit, position, new Flyout
         {
             Content = row,
             OverlayInputPassThroughElement = Canvas,
-            Placement = above ? Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Top
-                              : Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.Bottom
-        };
-        _highlightBar = bar;
-        bar.Closed += (_, _) => { if (_highlightBar == bar) ClearHighlight(); };
-        bar.ShowAt(Canvas, new Microsoft.UI.Xaml.Controls.Primitives.FlyoutShowOptions
-        {
-            Placement = bar.Placement,
-            Position = new Point(position.X, above ? top - 4 : bottom + 4)
         });
         return true;
     }
 
-    private void CustomizeHighlight(HighlightHit hit)
+    private void ShowHighlightFlyout(HighlightHit hit, Point position, Flyout flyout, ScrollViewer? pickerScroll = null)
+    {
+        if (_layout is null || _highlight != hit) return;
+        var page = _layout.GetPageRect(hit.Page);
+        var boxes = hit.Lines.Select(line => HighlightRect(hit.Page, page, line)).ToArray();
+        double left = boxes.Min(b => b.Left), top = boxes.Min(b => b.Top);
+        var bounds = new DipRect(left, top, boxes.Max(b => b.Right) - left, boxes.Max(b => b.Bottom) - top);
+        var anchor = ViewerGeometry.HighlightAnchor(
+            new DipRect(Scroller.HorizontalOffset, Scroller.VerticalOffset, ViewportW, ViewportH),
+            position.X, position.Y, bounds, pickerScroll != null);
+
+        // Keep Apply outside the scrollable area, even in a short window.
+        if (pickerScroll != null) pickerScroll.MaxHeight = Math.Max(64, anchor.Space - 96);
+
+        var previous = _highlightBar;
+        _highlightBar = flyout;
+        previous?.Hide();
+        flyout.Closed += (_, _) => { if (_highlightBar == flyout) ClearHighlight(); };
+        flyout.ShowAt(Canvas, new FlyoutShowOptions
+        {
+            Placement = anchor.Side switch
+            {
+                ViewerGeometry.HighlightSide.Left => FlyoutPlacementMode.Left,
+                ViewerGeometry.HighlightSide.Right => FlyoutPlacementMode.Right,
+                ViewerGeometry.HighlightSide.Top => FlyoutPlacementMode.Top,
+                _ => FlyoutPlacementMode.Bottom
+            },
+            Position = new Point(anchor.X, anchor.Y)
+        });
+    }
+
+    private void CustomizeHighlight(HighlightHit hit, Point position)
     {
         if (_highlight != hit) return;
-        _highlightBar?.Hide();
         var old = hit.Spec.Color;
-        var picker = new ColorPicker { Color = Color.FromArgb(old.A, old.R, old.G, old.B), IsAlphaEnabled = true };
+        var picker = new ColorPicker
+        {
+            Color = Color.FromArgb(old.A, old.R, old.G, old.B),
+            IsAlphaEnabled = true,
+            IsMoreButtonVisible = true // Expand numeric inputs on demand.
+        };
         var apply = new Button { Content = "Apply color and opacity" };
         var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(picker);
+        var scroll = new ScrollViewer { Content = picker, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        panel.Children.Add(scroll);
         panel.Children.Add(apply);
-        var flyout = new Flyout { Content = panel };
-        _highlightBar = flyout;
         apply.Click += (_, _) =>
         {
             var color = picker.Color;
             ApplyHighlight(hit, (color.R, color.G, color.B, Math.Max((byte)1, color.A)));
         };
-        flyout.Closed += (_, _) => { if (_highlightBar == flyout) ClearHighlight(); };
-        flyout.ShowAt(this);
+        ShowHighlightFlyout(hit, position, new Flyout { Content = panel }, scroll);
     }
 
     private async void ApplyHighlight(HighlightHit hit, (byte R, byte G, byte B, byte A)? color)

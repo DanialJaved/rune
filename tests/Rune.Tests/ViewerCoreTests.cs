@@ -2,6 +2,53 @@ using Rune.Engine;
 
 namespace Rune.Tests;
 
+public class HighlightPlacementTests
+{
+    [Theory]
+    [InlineData(20, 40, 35, false, 44)]
+    [InlineData(405, 470, 435, true, 401)]
+    [InlineData(730, 810, 750, true, 726)]
+    [InlineData(-40, 920, 200, false, 204)]
+    [InlineData(-40, 920, 625, true, 621)]
+    public void PickerUsesVisibleSideOfScrolledSelection(int top, int bottom, int click, bool above, int expectedY)
+    {
+        var viewport = new DipRect(1559, 30983, 1320, 800);
+        var anchor = ViewerGeometry.HighlightAnchor(viewport, 2110, viewport.Y + click,
+            new DipRect(viewport.X, viewport.Y + top, viewport.Width, bottom - top), picker: true);
+        Assert.Equal(above ? ViewerGeometry.HighlightSide.Top : ViewerGeometry.HighlightSide.Bottom, anchor.Side);
+        Assert.Equal(viewport.Y + expectedY, anchor.Y);
+        Assert.Equal(2110, anchor.X);
+        Assert.Equal(above ? expectedY : 800 - expectedY, anchor.Space);
+    }
+
+    [Theory]
+    [InlineData(20, ViewerGeometry.HighlightSide.Right, 324)]
+    [InlineData(650, ViewerGeometry.HighlightSide.Left, 646)]
+    public void PickerFitsBesideShortMark(int left, ViewerGeometry.HighlightSide side, int anchorX)
+    {
+        var viewport = new DipRect(0, 1000, 980, 650);
+        var mark = new DipRect(left, 1340, 300, 30);
+        var picker = ViewerGeometry.HighlightAnchor(viewport, left + 10, 1350, mark, picker: true);
+        Assert.Equal(side, picker.Side);
+        Assert.Equal(anchorX, picker.X);
+        Assert.Equal(1350, picker.Y);
+        Assert.Equal(viewport.Height, picker.Space);
+    }
+
+    [Fact]
+    public void PickerCanFlipBelowWhereSmallToolbarFitsAbove()
+    {
+        var viewport = new DipRect(200, 300, 800, 700);
+        var mark = new DipRect(200, 400, 650, 30);
+        var bar = ViewerGeometry.HighlightAnchor(viewport, 205, 405, mark, picker: false);
+        var picker = ViewerGeometry.HighlightAnchor(viewport, 205, 405, mark, picker: true);
+        Assert.Equal(ViewerGeometry.HighlightSide.Top, bar.Side);
+        Assert.Equal(ViewerGeometry.HighlightSide.Bottom, picker.Side);
+        Assert.Equal(434, picker.Y);
+        Assert.Equal(380, picker.X);
+    }
+}
+
 public class PageLayoutTests
 {
     [Theory]
