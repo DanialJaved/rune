@@ -1,4 +1,5 @@
 using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Rune.Engine;
@@ -96,15 +97,12 @@ public sealed partial class PdfViewer
 
     private void AddReadingTools(MenuFlyout menu)
     {
-        void Tool(string label, string glyph, string shortcut, bool active, Action choose)
+        void Tool(string label, IconElement icon, string shortcut, bool active, Action choose)
         {
             var item = new ToggleMenuFlyoutItem
             {
                 Text = label,
-                Icon = label == "Hand" ? new PathIcon
-                {
-                    Data = ((PathIcon)Resources["OpenPalm"]).Data
-                } : new FontIcon { Glyph = glyph },
+                Icon = icon,
                 IsChecked = active,
             };
             BindShortcut(item, shortcut, choose);
@@ -112,9 +110,11 @@ public sealed partial class PdfViewer
             menu.Items.Add(item);
         }
 
-        Tool("Hand", "\uECE9", "Alt+H", _hand && ActiveTool == AnnotationTool.None, () => SetReadingTool(true));
-        Tool("Select text", "\uE933", "Alt+V", !_hand && ActiveTool == AnnotationTool.None, () => SetReadingTool(false));
-        Tool("Highlighter", "\uE7E6", "Ctrl+Shift+H", ActiveTool == AnnotationTool.Highlighter, () =>
+        var palm = (PathIcon)((DataTemplate)Resources["OpenPalm"]).LoadContent();
+        Tool("Hand", palm, "Alt+H", _hand && ActiveTool == AnnotationTool.None, () => SetReadingTool(true));
+        Tool("Select text", new FontIcon { Glyph = "\uE933" }, "Alt+V",
+            !_hand && ActiveTool == AnnotationTool.None, () => SetReadingTool(false));
+        Tool("Highlighter", new FontIcon { Glyph = "\uE7E6" }, "Ctrl+Shift+H", ActiveTool == AnnotationTool.Highlighter, () =>
         {
             ClearPendingStamp();
             ActiveTool = AnnotationTool.Highlighter;
