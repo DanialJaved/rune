@@ -41,12 +41,13 @@ No account, no subscription, no telemetry, no ads. Rune contains no networking c
 - Tabs in the title bar, Chrome-style and lazy-loaded, so background tabs cost nothing until you show them
 - Continuous virtualized scrolling with tile-based progressive rendering: a fast blurry pass first, then a crisp one. It stays steady even while you search and scroll a 1,000-page document at once
 - **Hand** pans the page by default. Right-click a page or press **Shift+F10** to switch to **Select text** or **Highlighter**. Change the default for new tabs under **Settings → Reading**.
-- **Settings → Help and feedback** opens the issue tracker on request. **About Rune** includes the version, license and privacy policy.
-- Choose **Facing pages** in the zoom menu to read two pages side by side. Enable **Show cover separately** to pair pages 2 and 3. Rune remembers the layout for each recent document.
+- **Settings → Help and feedback → Feedback / Request a feature** opens a public GitHub issue draft. Review it before submitting. Rune sends no documents or logs.
+- **Settings → Support Rune** links to Ko-fi for optional tips. A dismissible start-page reminder appears at most once a week, starting after seven days. Turn it off there or choose **Don’t remind me again**.
+- Open **Page layout** beside Fit page and Rotate. Choose **Single page** or **Two pages**. Turn off **Continuous scrolling** to read one page or spread at a time. Use the left and right arrows to turn pages. **Show cover separately** pairs pages 2 and 3. Rune remembers the layout for each recent document.
 - Zoom 10–640% at the cursor from a floating pill, plus fit-width, fit-page and rotation. Pinch to zoom on touch and touchpad, `Ctrl` + scroll everywhere else
 - Sidebar (`F9`, open by default) that switches between thumbnails, chapters and bookmarks
 - Internal and web links, with back and forward history (`Alt` + arrows)
-- Text selection and copy, plus find-in-document with highlight-all and hit stepping
+- The magnifier and `Ctrl+F` open **Document** search with page numbers and excerpts. Switch to **Commands** to keep the same query or press `Ctrl+K` to search actions directly.
 - Night mode (`Ctrl+I`) for reading in the dark, fullscreen reading (`F11`) with normal controls, and presentation mode (`Ctrl+L`) for one slide at a time. Press `Esc` to return to reading.
 - Presentations ask Windows to keep the computer and display awake. For ordinary reading, turn on **Keep the screen awake while reading** in Settings. Returning Home or minimizing Rune releases the reading request.
 - A recent-documents homepage laid out as first-page thumbnails, and session restore that reopens your tabs at the exact scroll position
@@ -56,7 +57,7 @@ No account, no subscription, no telemetry, no ads. Rune contains no networking c
 
 - Highlight, underline, strikeout, sticky notes and freehand pen, all written as standard PDF annotations that any reader can open
 - Pen, highlighter, note, text, picture, sign and eraser sit together in the middle of the header. Pick one and its colours, size and opacity open right beneath it
-- The highlighter works in a single gesture: drag across the text. It still writes real markup, so highlights stay attached to the words rather than floating over them
+- Drag the highlighter across text and keep marking passages. Click an existing highlight to outline all its lines and open a color toolbar. Right-click for the same edits, including custom color, opacity and deletion. Some older or imported highlights with custom appearances can only be viewed.
 - Undo and redo (`Ctrl+Z` / `Ctrl+Y`) across annotations and page edits alike
 - **Flatten a copy** creates a PDF with annotations and filled fields baked into each page while keeping the original editable.
 

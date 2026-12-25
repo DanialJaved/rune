@@ -6,7 +6,7 @@
 
 > **Reading quality** — [Display sharpness](docs/display-sharpness.md) takes
 > priority over further memory tuning. Verify text at matched physical page
-> widths. Facing pages, scrolling modes and a separate cover follow this work.
+> widths. Check all four modes under Page layout, including a separate cover.
 
 > A single-file brain-dump so a fresh session (human or AI) can understand
 > and continue this project without re-deriving context. Last updated for
@@ -95,7 +95,7 @@ src/
     SignatureCoverage.cs  /ByteRange arithmetic: does a signature cover the whole file
     RenderScheduler.cs    THE single render thread + priority op queue (see §4)
     PageText.cs           Per-page text + char boxes → managed selection hit-testing
-    PageLayout.cs         Immutable vertical-stack layout (zoom/rotation, min viewport w/h)
+    PageLayout.cs         Continuous and paged layouts (single, facing, separate cover)
     PageRotationTransform.cs  Unrotated page space ↔ the drawn box (v0.6.0). The reason
                           selection/forms/signing work while rotated — see §9
     ViewRotationMath.cs   Quarter-turn normalization (C# % keeps the left operand's sign)

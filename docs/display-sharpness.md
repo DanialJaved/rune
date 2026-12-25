@@ -58,5 +58,5 @@ display scale factors. Live validation was limited to the secondary screen.
   zoom, page centering, rotated pages, night mode and presentation resizing.
 - Verify 100%, 125%, 150%, 175% and 200% Windows scale, including a display
   change. Inspect selection, links, pen and text alignment near page edges.
-- Preserve this rule when adding single and facing pages, optional continuous
+- Verify this rule for single and facing pages, optional continuous
   scrolling and a separate cover. Align each page in a spread independently.

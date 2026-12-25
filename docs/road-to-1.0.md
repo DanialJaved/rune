@@ -6,7 +6,7 @@ automatic publishing or uploads. Sync development on a review branch only.
 
 The [performance decision and comparison protocol](reader-performance.md)
 tracks the next optimization pass and the conditions for reconsidering Rust.
-First verify [display sharpness](display-sharpness.md), then tackle reading
+Verify [display sharpness](display-sharpness.md) across the available reading
 layouts before returning to memory tuning.
 
 1. Establish an x64 Release baseline with an isolated session, synthetic
@@ -96,13 +96,37 @@ dedicated review and accessibility groups. Its [feature list](https://www.pdf-xc
 marks FreeSign as free and optimization enhancements as licensed. Evaluate
 fit-to-visible-content and accessibility improvements before adding toolbar buttons.
 
+## Reading controls verification
+
+Page layout now exposes single and two-page reading with continuous scrolling
+on or off. Search has Document and Commands tabs. Highlights created by this
+build keep their source color so Rune can regenerate the visible mark after
+PDFium renders it. Older and imported highlights whose appearance cannot be
+recreated stay protected from recoloring. Test representative third-party
+annotations before widening that support.
+
+The local Release suite passed 489 tests. Both x64 and ARM64 built. A Windows
+x64 check found 21 matches for “Page 500” after switching from Commands to
+Document and confirmed forward and backward spread navigation. A two-line
+highlight was recolored, undone, redone and saved in a disposable copy.
+PDF-XChange Editor displayed both lines in green. The Ko-fi reminder and
+persisted opt-out were checked with an isolated profile.
+
+One diagnostic run on the synthetic five-tab corpus used 331 MiB private
+and 424 MiB working set at the last book’s p95 sample. Its median and p95
+first-tile times were 14 and 27 ms. Returning to the earlier tab took 23 ms.
+Reopening restored page 941 in 93 ms. These are single-run observations.
+Separate read-only engine checks sampled the first, middle and last pages of
+the local textbook, article, slide deck and form for layout, rotation, rendering
+and text search. Physical ARM64, touch, pen and multi-display checks remain open.
+
 ## Before release
 
 - Confirm touch, pen, ARM64 devices, portrait displays, presentation idle
   behavior, clean install and long sessions. Verify editing round trips and
   compatibility with another reader. Review outstanding issues and PRs.
 - Validate continuous and paged reading, single and facing pages, and
-  optional separate cover. Facing pages and the cover layout are outstanding.
+  optional separate cover on the remaining device and scale combinations.
   Exercise rotated pages, mixed paper sizes, selection, ink coordinates,
   bookmark remapping, form focus, text annotation round trips and print output.
   Text annotations do not replace existing typeset PDF paragraphs.
