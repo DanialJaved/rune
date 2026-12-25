@@ -34,7 +34,7 @@ public sealed partial class MainWindow : Window
 
     // Find-in-document state.
     private CancellationTokenSource? _searchCts;
-    private List<SearchHit> _searchHits = [];
+    private readonly System.Collections.ObjectModel.ObservableCollection<SearchHit> _searchHits = [];
     private int _activeHitIndex = -1;
 
     private PrintService? _printService;
@@ -274,6 +274,7 @@ public sealed partial class MainWindow : Window
     private void MainWindow_Closed(object sender, WindowEventArgs e)
     {
         _closed = true;
+        _searchCts?.Cancel();
         _presentationPower.Dispose();
         // Persist each open document's position, then the session itself.
         var openPaths = new List<string>();
@@ -2660,7 +2661,7 @@ public sealed partial class MainWindow : Window
         DocumentResults.Visibility = Visibility.Collapsed;
         DocumentResults.ItemsSource = null;
         _activeViewer?.ClearSearch();
-        _searchHits = [];
+        _searchHits.Clear();
         _activeHitIndex = -1;
         FindCount.Text = "";
     }
@@ -2675,7 +2676,7 @@ public sealed partial class MainWindow : Window
 
     private void DocumentResult_Click(object sender, ItemClickEventArgs e)
     {
-        if (e.ClickedItem is not SearchHit hit) return;
+        if (e.ClickedItem is not SearchHit hit || _activeViewer?.PageCount <= hit.PageIndex) return;
         int index = _searchHits.IndexOf(hit);
         if (index < 0) return;
         _activeHitIndex = index;
@@ -2709,12 +2710,7 @@ public sealed partial class MainWindow : Window
         var viewer = _activeViewer;
         var document = CurrentView?.Viewer.Document;
 
-        var results = new System.Collections.ObjectModel.ObservableCollection<SearchHit>();
-        DocumentResults.ItemsSource = results;
-        var collected = new List<SearchHit>();
-        _searchHits = collected;
-        _activeHitIndex = -1;
-        FindCount.Text = "";
+        DocumentResults.ItemsSource = _searchHits;
 
         if (string.IsNullOrEmpty(query) || viewer is null || document is null)
         {
@@ -2737,14 +2733,13 @@ public sealed partial class MainWindow : Window
                     {
                         return; // superseded by a newer query
                     }
-                    collected.AddRange(hits);
-                    foreach (var hit in hits) results.Add(hit);
-                    if (results.Count > 0) DocumentResults.Visibility = Visibility.Visible;
-                    viewer.SetSearchResults(collected);
-                    if (_activeHitIndex < 0 && collected.Count > 0)
+                    foreach (var hit in hits) _searchHits.Add(hit);
+                    viewer.AppendSearchResults(hits);
+                    if (_activeHitIndex < 0 && _searchHits.Count > 0)
                     {
+                        DocumentResults.Visibility = Visibility.Visible;
                         _activeHitIndex = 0;
-                        viewer.HighlightHit(collected[0]);
+                        viewer.HighlightHit(_searchHits[0]);
                     }
                     UpdateFindCount();
                 }),
@@ -2753,7 +2748,7 @@ public sealed partial class MainWindow : Window
 
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (_searchCts == cts && collected.Count == 0)
+                if (_searchCts == cts && _searchHits.Count == 0)
                 {
                     FindCount.Text = "No results";
                 }
@@ -2780,7 +2775,7 @@ public sealed partial class MainWindow : Window
     private void UpdateFindCount()
     {
         int n = _searchHits.Count;
-        if (_activeHitIndex >= 0)
+        if (_activeHitIndex >= 0 && DocumentResults.SelectedIndex != _activeHitIndex)
         {
             DocumentResults.SelectedIndex = _activeHitIndex;
             if (DocumentResults.SelectedItem is { } selected) DocumentResults.ScrollIntoView(selected);

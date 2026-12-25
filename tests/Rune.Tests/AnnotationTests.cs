@@ -28,14 +28,17 @@ public class AnnotationTests
                 Assert.Null(doc.FindHighlight(0, 200, 87));
                 Assert.True(doc.EditHighlight(hit, (20, 200, 90, 153)));
                 var green = doc.RenderPage(0, 1);
-                Assert.False(yellow.Pixels.SequenceEqual(green.Pixels));
+                Assert.False(yellow.Pixels.AsSpan(0, yellow.Stride * yellow.Height)
+                    .SequenceEqual(green.Pixels.AsSpan(0, green.Stride * green.Height)));
+                yellow.Return();
+                green.Return();
                 Assert.False(doc.EditHighlight(hit, null));
                 doc.SaveAs(path);
             }
             using var reopened = PdfDocument.Open(path);
-            reopened.RenderPage(0, 1);
+            reopened.RenderPage(0, 1).Return();
             var saved = Assert.IsType<HighlightHit>(reopened.FindHighlight(0, 90, 56));
-            Assert.Equal((20, 200, 90, 153), ((int)saved.Spec.Color.R, (int)saved.Spec.Color.G, (int)saved.Spec.Color.B, (int)saved.Spec.Color.A));
+            Assert.Equal(((byte)20, (byte)200, (byte)90, (byte)153), saved.Spec.Color);
             Assert.True(reopened.EditHighlight(saved, null));
             Assert.Empty(reopened.GetAnnotations(0));
             reopened.AddAnnotationFromSpec(saved.Spec);

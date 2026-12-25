@@ -8,6 +8,7 @@ namespace Rune.Controls;
 /// <summary>One executable entry in the command palette.</summary>
 public sealed record PaletteCommand(string Label, string Shortcut, Action Execute)
 {
+    public override string ToString() => Shortcut.Length == 0 ? Label : $"{Label}, {Shortcut}";
     public string Group => Label switch
     {
         "Fit width" or "Fit page" or "Actual size" or "Zoom in" or "Zoom out" or "Rotate clockwise"

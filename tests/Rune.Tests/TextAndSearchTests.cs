@@ -100,6 +100,22 @@ public class SearchTests
     }
 
     [Fact]
+    public async Task DocumentSearch_CancelAfterFirstPageStopsMoreResults()
+    {
+        using var doc = PdfDocument.Open(CorpusPath("book-1000.pdf"));
+        using var cts = new CancellationTokenSource();
+        var search = new DocumentSearch(doc, "page");
+        int pages = 0;
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => search.RunAsync(hits =>
+        {
+            Assert.NotEmpty(hits);
+            pages++;
+            cts.Cancel();
+        }, null, cts.Token));
+        Assert.Equal(1, pages);
+    }
+
+    [Fact]
     public async Task DocumentSearch_HonorsCancellation()
     {
         using var doc = PdfDocument.Open(CorpusPath("book-1000.pdf"));

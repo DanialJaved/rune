@@ -851,11 +851,15 @@ public sealed partial class PdfViewer : UserControl
 
     /// <summary>Smooth line-scroll for keyboard navigation (vim j/k).</summary>
     public void ScrollByLines(int lines)
-        { if (!TurnAtEdge(Math.Sign(lines))) Scroller.ChangeView(null, Scroller.VerticalOffset + lines * 60, null); }
+    {
+        if (!TurnAtEdge(Math.Sign(lines))) Scroller.ChangeView(null, Scroller.VerticalOffset + lines * 60, null);
+    }
 
     /// <summary>Scroll by a fraction of the viewport height (Space / Shift+Space).</summary>
     public void ScrollByViewport(double fraction)
-        { if (!TurnAtEdge(Math.Sign(fraction))) Scroller.ChangeView(null, Scroller.VerticalOffset + ViewportH * fraction, null); }
+    {
+        if (!TurnAtEdge(Math.Sign(fraction))) Scroller.ChangeView(null, Scroller.VerticalOffset + ViewportH * fraction, null);
+    }
 
     public void ScrollHorizontally(int steps)
         => Scroller.ChangeView(Scroller.HorizontalOffset + steps * 60, null, null);
@@ -2078,7 +2082,7 @@ public sealed partial class PdfViewer : UserControl
         _highlightPress = null;
         if (click && _isSelecting) _selection = null;
         if (_pan != null) MovePan(e);
-        if (EndPointerGesture(e.Pointer, DocumentPointFromPointer(e), cancelled: false))
+        if (EndPointerGesture(e.Pointer, point, cancelled: false))
         {
             e.Handled = true;
         }
@@ -2521,10 +2525,9 @@ public sealed partial class PdfViewer : UserControl
 
     // ---------------------------------------------------------------- search
 
-    /// <summary>Shows all hits as highlights (grouped by page). Does not scroll.</summary>
-    public void SetSearchResults(IReadOnlyList<SearchHit> hits)
+    /// <summary>Append a page of matches without regrouping the entire document.</summary>
+    public void AppendSearchResults(IReadOnlyList<SearchHit> hits)
     {
-        _searchByPage.Clear();
         foreach (var hit in hits)
         {
             if (!_searchByPage.TryGetValue(hit.PageIndex, out var list))
@@ -2539,6 +2542,7 @@ public sealed partial class PdfViewer : UserControl
     /// <summary>Emphasizes one hit and scrolls it into view.</summary>
     public void HighlightHit(SearchHit hit)
     {
+        if ((uint)hit.PageIndex >= (uint)PageCount) return;
         EnsureSpread(hit.PageIndex);
         _activeHit = hit;
         if (_layout is not null && hit.Rects.Count > 0)
