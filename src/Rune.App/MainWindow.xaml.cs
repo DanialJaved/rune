@@ -541,7 +541,7 @@ public sealed partial class MainWindow : Window
         }
         if (view.LoadError is { } error && view == CurrentView)
         {
-            ShowError(error);
+            view.ShowNotice(view.DisplayName, error, InfoBarSeverity.Error);
         }
         if (view == CurrentView)
         {
