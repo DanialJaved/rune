@@ -316,11 +316,18 @@ public sealed partial class MainWindow
     /// affordances. Deliberately mutates the cached elements rather than
     /// rebuilding — a rebuild would close the open flyout mid-interaction.
     /// </summary>
+    private void UpdateInkIndicators(ToolStyle pen, ToolStyle markup)
+    {
+        PenColorStrip.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(HexToColor(pen.Color));
+        HighlighterColorStrip.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(HexToColor(markup.Color));
+    }
+
     private void ApplyToolStylesToAll(AnnotationTool? changed = null)
     {
         _state.Settings.MigrateToolStyles();
         var pen = _state.Settings.Pen!;
         var markup = _state.Settings.Highlighter!;
+        UpdateInkIndicators(pen, markup);
 
         foreach (var view in AllDocumentViews())
         {
@@ -350,6 +357,7 @@ public sealed partial class MainWindow
         _state.Settings.MigrateToolStyles();
         var pen = _state.Settings.Pen!;
         var markup = _state.Settings.Highlighter!;
+        UpdateInkIndicators(pen, markup);
         viewer.SetInkStyle(pen.Color, pen.Size);
         viewer.SetMarkupStyle(ParseMarkupKind(markup.Markup), markup.Color, markup.Opacity);
     }

@@ -129,10 +129,11 @@ public sealed class PageLayout
     /// </summary>
     public static (double Zoom, PageAnchor Anchor) FitRow(
         IReadOnlyList<(float Width, float Height)> sizes, int page, int rotation, ReadingLayout mode,
-        double viewportWidth, double viewportHeight, bool wholePage, double? readingY = null)
+        double viewportWidth, double viewportHeight, bool wholePage, double? readingY = null, bool automatic = false)
     {
         var row = MeasureRow(sizes, page, rotation, mode);
         double zoom = viewportWidth / (row.Width + 2 * Margin);
+        if (automatic) zoom = Math.Min(1, zoom);
         if (wholePage)
             zoom = Math.Min(zoom, viewportHeight / (row.Height + 2 * Margin));
         zoom = Math.Clamp(zoom, ViewerGeometry.MinZoom, ViewerGeometry.MaxZoom);

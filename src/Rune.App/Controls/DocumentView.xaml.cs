@@ -45,6 +45,8 @@ public sealed partial class DocumentView : UserControl
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         Unloaded += (_, _) => _spareThumbnails.Clear();
         BookmarkList.ItemsSource = _bookmarks;
+        ThumbList.Loaded += (_, _) => RevealCurrentThumbnail();
+        Split.PaneOpened += (_, _) => RevealCurrentThumbnail();
 
         ViewerControl.CurrentPageChanged += (_, page) => SyncThumbnailSelection(page);
         ViewerControl.RotationChanged += (_, rotation) => OnViewRotated(rotation);
@@ -60,6 +62,27 @@ public sealed partial class DocumentView : UserControl
         });
     }
 
+    private bool _beforeSearchOpen;
+
+    private void PaneGrip_DragDelta(object sender, Microsoft.UI.Xaml.Controls.Primitives.DragDeltaEventArgs e)
+    {
+        double min = (double)Application.Current.Resources["SidebarWidth"];
+        double max = (double)Application.Current.Resources["SidebarMaxWidth"];
+        Split.OpenPaneLength = Math.Clamp(Split.OpenPaneLength + e.HorizontalChange, min, Math.Max(min, Math.Min(max, ActualWidth / 2)));
+    }
+
+    internal ListView Matches => DocumentResults;
+    internal void SetSearchStatus(string message) => ResultsStatus.Text = message;
+
+    internal void ShowSearchResults(bool show)
+    {
+        if (show == (SearchPane.Visibility == Visibility.Visible)) return;
+        if (show) _beforeSearchOpen = IsPaneOpen;
+        NavigationPane.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        SearchPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        IsPaneOpen = show || _beforeSearchOpen;
+    }
+
     public bool IsPaneOpen
     {
         get => Split.IsPaneOpen;
@@ -67,18 +90,22 @@ public sealed partial class DocumentView : UserControl
         {
             Split.IsPaneOpen = value;
             RefreshPaneVisibility();
-            if (value && _thumbnails.Count > 0)
-            {
-                // A collapsed ListView has no measured scroll range. Wait
-                // for the pane to arrange before asking it to reveal a page.
-                _dispatcher.TryEnqueue(() =>
-                {
-                    if (_closed || !Split.IsPaneOpen || ThumbList.Visibility != Visibility.Visible) return;
-                    ThumbList.UpdateLayout();
-                    SyncThumbnailSelection(Viewer.CurrentPage);
-                });
-            }
+            if (value) RevealCurrentThumbnail();
         }
+    }
+
+    // Wait until the virtualized list has a viewport and startup navigation
+    // has settled. A search can also reveal the list without opening Split.
+    private void RevealCurrentThumbnail()
+    {
+        if (_thumbnails.Count == 0) return;
+        _dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (_closed || !Split.IsPaneOpen || !ThumbList.IsLoaded ||
+                NavigationPane.Visibility != Visibility.Visible || ThumbList.Visibility != Visibility.Visible) return;
+            ThumbList.UpdateLayout();
+            SyncThumbnailSelection(Viewer.CurrentPage);
+        });
     }
 
     /// <summary>
@@ -148,12 +175,11 @@ public sealed partial class DocumentView : UserControl
 
         Viewer.SetDocument(_document, restore is null ? null :
             (restore.Zoom, restore.Rotation, restore.ScrollFraction, restore.LayoutMode, restore.PageIndex, restore.Paged));
+        PopulateThumbnails(_document);
         if (OpenSidebarOnLoad)
         {
             IsPaneOpen = true;
         }
-
-        PopulateThumbnails(_document);
         // CurrentPageChanged doesn't fire on load (the page never changes), so
         // mark the starting page here or its ring never appears.
         SyncThumbnailSelection(Viewer.CurrentPage);

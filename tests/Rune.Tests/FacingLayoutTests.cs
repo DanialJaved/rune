@@ -63,6 +63,17 @@ public class FacingLayoutTests
         Assert.Equal(3, layout.PageAt(0, layout.GetPageRect(3).Y));
     }
 
+    [Theory]
+    [InlineData(1200, 1, -24)]
+    [InlineData(482, 0.5, -138)]
+    public void AutomaticZoomFitsSpreadWithoutEnlargingIt(double viewport, double expected, double top)
+    {
+        var fit = PageLayout.FitRow([(450, 684), (450, 684)], 1, 0, ReadingLayout.Facing,
+            viewport, 480, wholePage: false, automatic: true);
+        Assert.Equal(expected, fit.Zoom);
+        Assert.Equal(new PageAnchor(0, 458, top), fit.Anchor);
+    }
+
     [Fact]
     public void ContinuousWidthCentersCurrentPageDespiteWiderFoldout()
     {

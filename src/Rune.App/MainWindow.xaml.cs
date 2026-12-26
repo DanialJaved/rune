@@ -982,12 +982,26 @@ public sealed partial class MainWindow : Window
         _activeViewer?.GoToPage(page);
     }
 
+    private void Toolbar_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // Keep the tools centered until they would overlap the page controls.
+        double width = e.NewSize.Width;
+        bool wrap = width < 790;
+        bool inGap = !wrap && width < 1050;
+        Grid.SetRow(EditTools, wrap ? 1 : 0);
+        Grid.SetColumn(EditTools, inGap ? 7 : 0);
+        Grid.SetColumnSpan(EditTools, inGap ? 1 : 12);
+    }
+
+    private void AutoZoom_Click(object sender, RoutedEventArgs e) => SetFitMode(FitMode.Automatic);
+
     private void ZoomPreset_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is MenuFlyoutItem { Tag: string factor } &&
+        if (sender is ToggleMenuFlyoutItem { Tag: string factor } &&
             double.TryParse(factor, System.Globalization.CultureInfo.InvariantCulture, out double zoom))
         {
             _activeViewer?.SetZoom(zoom);
+            UpdateFitToggles();
         }
     }
 
@@ -1008,13 +1022,20 @@ public sealed partial class MainWindow : Window
         FacingItem.IsChecked = _activeViewer?.LayoutMode is ReadingLayout.Facing or ReadingLayout.FacingWithCover;
         SingleItem.IsChecked = !FacingItem.IsChecked;
         ContinuousItem.IsChecked = _activeViewer?.Paged != true;
-        SecondSheet.Visibility = FacingItem.IsChecked ? Visibility.Visible : Visibility.Collapsed;
+        ToolTipService.SetToolTip(LayoutButton, FacingItem.IsChecked ? "Page layout (two pages)" : "Page layout (single page)");
         CoverItem.IsEnabled = FacingItem.IsChecked;
         CoverItem.IsChecked = _activeViewer?.LayoutMode == ReadingLayout.FacingWithCover;
         FitWidthButton.IsChecked = fitWidth;
         FitPageButton.IsChecked = fitPage;
-        FitWidthItem.IsChecked = fitWidth;   // ToggleMenuFlyoutItem.IsChecked is bool,
-        FitPageItem.IsChecked = fitPage;     // ToggleButton.IsChecked is bool? — assign separately
+        FitWidthItem.IsChecked = fitWidth;
+        FitPageItem.IsChecked = fitPage;
+        AutoZoomItem.IsChecked = _activeViewer?.FitMode == FitMode.Automatic;
+        foreach (var item in ZoomMenu.Items.OfType<ToggleMenuFlyoutItem>())
+        {
+            if (item.Tag is string factor &&
+                double.TryParse(factor, System.Globalization.CultureInfo.InvariantCulture, out double preset))
+                item.IsChecked = _activeViewer is { FitMode: FitMode.None } viewer && Math.Abs(viewer.Zoom - preset) < 0.0001;
+        }
     }
 
     private void PageBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -1911,6 +1932,7 @@ public sealed partial class MainWindow : Window
     {
         bool alreadyOpen = FindBar.Visibility == Visibility.Visible;
         ResetDocumentSearch();
+        Grid.SetRow(FindBar, 1);
         FindBar.Visibility = Visibility.Visible;
         CommandsTab.IsChecked = true;
         DocumentTab.IsChecked = false;
@@ -1946,6 +1968,7 @@ public sealed partial class MainWindow : Window
                 new("Next tab", "Ctrl+Tab", () => CycleTab(false)),
                 new("Previous tab", "Ctrl+Shift+Tab", () => CycleTab(true)),
                 new("Place a picture…", "", () => _ = PickAndArmImageAsync()),
+                new("Place a signature…", "", () => ShowToolOptions(AnnotationTool.Signature)),
                 new("Eraser tool", "", () => SetActiveTool(AnnotationTool.Eraser)),
                 new("Save", "Ctrl+S", () => _ = SaveActiveAsync()),
                 new("Save As…", "Ctrl+Shift+S", () => _ = SaveAsActiveAsync()),
@@ -1967,6 +1990,7 @@ public sealed partial class MainWindow : Window
                 new("Zoom in", "Ctrl++", viewer.ZoomIn),
                 new("Zoom out", "Ctrl+-", viewer.ZoomOut),
                 new("Actual size", "Ctrl+1", () => viewer.SetZoom(1.0)),
+                new("Automatic zoom", "", () => SetFitMode(FitMode.Automatic)),
                 new("Fit width", "Ctrl+2", () => SetFitMode(FitMode.FitWidth)),
                 new("Fit page", "Ctrl+0", () => SetFitMode(FitMode.FitPage)),
                 new("Single page", "", () => SetReadingLayout(ReadingLayout.Single)),
@@ -1977,6 +2001,7 @@ public sealed partial class MainWindow : Window
                     UpdateFitToggles();
                 }),
                 new("Two pages with separate cover", "", () => SetReadingLayout(ReadingLayout.FacingWithCover)),
+                new("Rotate counterclockwise", "Ctrl+Shift+R", viewer.RotateCounterClockwise),
                 new("Rotate clockwise", "Ctrl+R", viewer.RotateClockwise),
                 new("Close tab", "Ctrl+W", CloseCurrentTab),
             ]);
@@ -2626,6 +2651,16 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- find in document
 
+    private DocumentView? _searchView;
+
+    private void SearchRow_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool wrap = e.NewSize.Width < 680;
+        Grid.SetRow(QueryControls, wrap ? 1 : 0);
+        Grid.SetColumn(QueryControls, wrap ? 0 : 1);
+        Grid.SetColumnSpan(QueryControls, wrap ? 2 : 1);
+    }
+
     private void ShowFindBar()
     {
         if (CurrentView is not { IsDocumentLoaded: true })
@@ -2634,11 +2669,13 @@ public sealed partial class MainWindow : Window
         }
         bool opening = FindBar.Visibility != Visibility.Visible;
         _palette?.Hide();
+        Grid.SetRow(FindBar, 0);
         FindBar.Visibility = Visibility.Visible;
         CommandsTab.IsChecked = false;
         DocumentTab.IsEnabled = true;
         DocumentTab.IsChecked = true;
         DocumentActions.Visibility = Visibility.Visible;
+        FindPrev.IsEnabled = FindNext.IsEnabled = _searchHits.Count > 1;
         FindBox.PlaceholderText = "Find in document";
         // Prefill from the selection BEFORE SelectAll, so typing replaces it.
         if (opening && _activeViewer?.HasSelection == true)
@@ -2665,12 +2702,19 @@ public sealed partial class MainWindow : Window
         ResetDocumentSearch();
     }
 
-    private void ResetDocumentSearch()
+    private void ResetDocumentSearch(bool keepPane = false)
     {
         _searchCts?.Cancel();
         _searchCts = null;
-        DocumentResults.Visibility = Visibility.Collapsed;
-        DocumentResults.ItemsSource = null;
+        if (!keepPane && _searchView is { } view)
+        {
+            view.Matches.ItemClick -= DocumentResult_Click;
+            view.Matches.ItemsSource = null;
+            view.ShowSearchResults(false);
+            if (CurrentView == view) SidebarButton.IsChecked = view.IsPaneOpen;
+            _searchView = null;
+        }
+        FindPrev.IsEnabled = FindNext.IsEnabled = false;
         _activeViewer?.ClearSearch();
         _searchHits.Clear();
         _activeHitIndex = -1;
@@ -2713,20 +2757,18 @@ public sealed partial class MainWindow : Window
     private async void RunSearch()
     {
         if (PaletteOpen || FindBar.Visibility != Visibility.Visible) return;
-        ResetDocumentSearch();
-        var cts = new CancellationTokenSource();
-        _searchCts = cts;
-
         string query = FindBox.Text;
-        var viewer = _activeViewer;
-        var document = CurrentView?.Viewer.Document;
-
-        DocumentResults.ItemsSource = _searchHits;
-
-        if (string.IsNullOrEmpty(query) || viewer is null || document is null)
+        if (string.IsNullOrEmpty(query) || _activeViewer is not { } viewer ||
+            CurrentView is not { } view || viewer.Document is not { } document)
         {
+            ResetDocumentSearch();
             return;
         }
+        ResetDocumentSearch(keepPane: _searchView == view);
+        var cts = new CancellationTokenSource();
+        _searchCts = cts;
+        FindCount.Text = "Searching…";
+        _searchView?.SetSearchStatus("Searching…");
 
         try
         {
@@ -2748,7 +2790,16 @@ public sealed partial class MainWindow : Window
                     viewer.AppendSearchResults(hits);
                     if (_activeHitIndex < 0 && _searchHits.Count > 0)
                     {
-                        DocumentResults.Visibility = Visibility.Visible;
+                        if (_searchView != view)
+                        {
+                            _searchView = view;
+                            view.Matches.ItemsSource = _searchHits;
+                            view.Matches.ItemClick += DocumentResult_Click;
+                            view.ShowSearchResults(true);
+                            SidebarButton.IsChecked = true;
+                            view.UpdateLayout();
+                        }
+                        view.SetSearchStatus("");
                         _activeHitIndex = 0;
                         viewer.HighlightHit(_searchHits[0]);
                     }
@@ -2762,6 +2813,7 @@ public sealed partial class MainWindow : Window
                 if (_searchCts == cts && _searchHits.Count == 0)
                 {
                     FindCount.Text = "No results";
+                    _searchView?.SetSearchStatus("No matches in this document.");
                 }
             });
         }
@@ -2786,10 +2838,11 @@ public sealed partial class MainWindow : Window
     private void UpdateFindCount()
     {
         int n = _searchHits.Count;
-        if (_activeHitIndex >= 0 && DocumentResults.SelectedIndex != _activeHitIndex)
+        FindPrev.IsEnabled = FindNext.IsEnabled = n > 1;
+        if (_searchView?.Matches is { } results && _activeHitIndex >= 0 && results.SelectedIndex != _activeHitIndex)
         {
-            DocumentResults.SelectedIndex = _activeHitIndex;
-            if (DocumentResults.SelectedItem is { } selected) DocumentResults.ScrollIntoView(selected);
+            results.SelectedIndex = _activeHitIndex;
+            if (results.SelectedItem is { } selected) results.ScrollIntoView(selected);
         }
         FindCount.Text = n == 0 ? "" : $"{_activeHitIndex + 1} of {n}";
     }

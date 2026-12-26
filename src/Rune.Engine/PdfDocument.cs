@@ -431,8 +431,9 @@ public sealed partial class PdfDocument : IDisposable
                     int start = Math.Max(0, idx - 24);
                     int count = Math.Min(88, totalChars - start);
                     var excerpt = count > 0 ? PdfiumNative.TextGetText(textPage, start, count)
-                        .Replace('\r', ' ').Replace('\n', ' ').Trim() : "";
-                    hits.Add(new SearchHit(pageIndex, idx, len, rects) { Excerpt = excerpt });
+                        .Replace('\r', ' ').Replace('\n', ' ') : "";
+                    hits.Add(new SearchHit(pageIndex, idx, len, rects)
+                        .WithContext(excerpt, idx - start, start + count < totalChars));
                 }
             }
             finally

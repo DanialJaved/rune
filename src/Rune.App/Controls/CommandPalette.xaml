@@ -28,7 +28,11 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="15" />
+                            <Grid Width="{StaticResource IconGlyphSize}" VerticalAlignment="Center">
+                                <ContentPresenter Visibility="{x:Bind VectorVisibility}" ContentTemplate="{x:Bind IconTemplate}"
+                                                  Content="{ThemeResource TextFillColorPrimaryBrush}" />
+                                <FontIcon Visibility="{x:Bind FontVisibility}" Glyph="{x:Bind Glyph}" FontSize="16" />
+                            </Grid>
                             <TextBlock Grid.Column="1" Text="{x:Bind Label}" FontWeight="SemiBold"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
                             <Border Grid.Column="2" Visibility="{x:Bind ShortcutVisibility}" VerticalAlignment="Center"

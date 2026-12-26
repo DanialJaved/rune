@@ -21,6 +21,7 @@ public enum FitMode
     None,
     FitWidth,
     FitPage,
+    Automatic,
 }
 
 /// <summary>
@@ -606,13 +607,14 @@ public sealed partial class PdfViewer : UserControl
     public void SetZoom(double newZoom, Point? viewportAnchor = null)
     {
         newZoom = Math.Clamp(newZoom, MinZoom, MaxZoom);
+        bool leavingFit = _fitMode != FitMode.None;
         _fitMode = FitMode.None;
         if (_layout is null || Math.Abs(newZoom - _zoom) < 0.0001)
         {
             bool changed = _zoom != newZoom;
             _zoom = newZoom;
             RebuildLayout();
-            if (changed) ZoomChanged?.Invoke(this, _zoom);
+            if (changed || leavingFit) ZoomChanged?.Invoke(this, _zoom);
             return;
         }
 
@@ -719,7 +721,7 @@ public sealed partial class PdfViewer : UserControl
         }
         int page = Math.Clamp(_currentPage, 0, _pageSizes.Length - 1);
         double? readingY = null;
-        if (!fromTop && _fitMode == FitMode.FitWidth && _layout is not null && _layout.ContainsPage(page))
+        if (!fromTop && (_fitMode is FitMode.FitWidth or FitMode.Automatic) && _layout is not null && _layout.ContainsPage(page))
         {
             double offset = Scroller.VerticalOffset - _layout.GetPageRect(page).Y;
             // If the top is visible, keep it visible when enlarging the page.
@@ -727,7 +729,7 @@ public sealed partial class PdfViewer : UserControl
         }
 
         var fit = PageLayout.FitRow(_pageSizes, page, _rotation, LayoutMode,
-            ViewportW, ViewportH, _fitMode == FitMode.FitPage, readingY);
+            ViewportW, ViewportH, _fitMode == FitMode.FitPage, readingY, automatic: _fitMode == FitMode.Automatic);
         // A second click must realign a scrolled page even at the same zoom.
         var target = new Point(ViewportW / 2, 0);
         if (fromTop && _layout is not null && fit.Zoom == _zoom)

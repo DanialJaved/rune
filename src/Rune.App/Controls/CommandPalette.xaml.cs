@@ -11,19 +11,45 @@ public sealed record PaletteCommand(string Label, string Shortcut, Action Execut
     public override string ToString() => Shortcut.Length == 0 ? Label : $"{Label}, {Shortcut}";
     public string Group => Label switch
     {
-        "Fit width" or "Fit page" or "Actual size" or "Zoom in" or "Zoom out" or "Rotate clockwise"
+        "Automatic zoom" or "Fit width" or "Fit page" or "Actual size" or "Zoom in" or "Zoom out" or "Rotate clockwise" or "Rotate counterclockwise"
             or "Single page" or "Two pages" or "Two pages with separate cover" or "Toggle continuous scrolling"
             or "Toggle full screen" or "Toggle night mode" or "Toggle sidebar" or "Presentation mode" => "View",
         "Next page" or "Previous page" or "First page" or "Last page" or "Find in document"
             or "Bookmark this page" or "Hand tool" or "Select text tool" => "Reading",
-        "Underline selection" or "Strike out selection" or "Highlight selection" or "Undo" or "Redo" => "Editing",
+        "Underline selection" or "Strike out selection" or "Highlight selection" or "Undo" or "Redo"
+            or "Draw (toggle pen)" or "Toggle sticky note" or "Toggle highlighter" or "Type on the page"
+            or "Place a picture…" or "Place a signature…" or "Eraser tool" => "Editing",
         _ when Label.StartsWith("Open recent:") => "Recent files",
         _ => "File and tools"
     };
+    private string? TemplateKey => Label switch
+    {
+        "Fit page" => "FitPageGlyph",
+        "Fit width" => "FitWidthGlyph",
+        "Rotate clockwise" => "RotateRightGlyph",
+        "Rotate counterclockwise" => "RotateLeftGlyph",
+        "Toggle sidebar" => "SidebarGlyph",
+        "Toggle night mode" => "NightGlyph",
+        "Two pages" or "Two pages with separate cover" => "LayoutGlyph",
+        "Draw (toggle pen)" => "PenGlyph",
+        "Toggle highlighter" or "Highlight selection" => "HighlighterGlyph",
+        "Toggle sticky note" => "NoteGlyph",
+        "Type on the page" => "TextGlyph",
+        "Place a picture…" => "ImageGlyph",
+        "Place a signature…" => "SignGlyph",
+        "Eraser tool" => "EraserGlyph",
+        "Find in document" => "FindGlyph",
+        "Zoom in" => "ZoomInGlyph",
+        "Zoom out" => "ZoomOutGlyph",
+        "Bookmark this page" => "BookmarksGlyph",
+        _ => null
+    };
+    public DataTemplate? IconTemplate => TemplateKey is { } key ? (DataTemplate)Application.Current.Resources[key] : null;
+    public Visibility VectorVisibility => TemplateKey is null ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility FontVisibility => TemplateKey is null ? Visibility.Visible : Visibility.Collapsed;
     public string Glyph => Label switch
     {
-        "Zoom in" => "\uE8A3", "Zoom out" => "\uE71F", "Rotate clockwise" => "\uE7AD",
-        "Settings" => "\uE713", "Find in document" => "\uE721", "Fit width" => "\uE9A6",
+        "Settings" => "\uE713",
         "Undo" => "\uE7A7", "Redo" => "\uE7A6", "Next page" => "\uE72A", "Previous page" => "\uE72B",
         _ => Group switch { "View" => "\uE890", "Editing" => "\uE70F", "Reading" => "\uE736", _ => "\uE8A5" }
     };

@@ -67,6 +67,17 @@ public class SearchTests
     }
 
     [Fact]
+    public void SearchSnippet_EmphasizesTheRightOccurrence()
+    {
+        using var doc = PdfDocument.Open(PixelAssert.CorpusPath("hello.pdf"));
+        var hits = doc.SearchPage(0, "l", matchCase: false, wholeWord: false);
+        Assert.True(hits.Count >= 2);
+        Assert.Equal("Hel", hits[1].Before);
+        Assert.Equal("l", hits[1].Match);
+        Assert.StartsWith("o", hits[1].After);
+    }
+
+    [Fact]
     public void SearchPage_MatchCase_IsRespected()
     {
         using var doc = PdfDocument.Open(CorpusPath("hello.pdf"));
@@ -74,6 +85,9 @@ public class SearchTests
         Assert.Empty(doc.SearchPage(0, "hello", matchCase: true, wholeWord: false));
         var hit = Assert.Single(doc.SearchPage(0, "Hello", matchCase: true, wholeWord: false));
         Assert.Contains("Hello", hit.Excerpt);
+        Assert.Equal("Hello", hit.Match);
+        Assert.Equal("Page 1", hit.PageLabel);
+        Assert.Equal(hit.Excerpt, hit.Before + hit.Match + hit.After);
         Assert.StartsWith("Page 1 ", hit.DisplayText);
     }
 

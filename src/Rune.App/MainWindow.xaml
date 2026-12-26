@@ -15,6 +15,32 @@
         KeyboardAcceleratorPlacementMode="Hidden"
         DragOver="RootGrid_DragOver"
         Drop="RootGrid_Drop">
+        <Grid.Resources>
+            <ResourceDictionary>
+                <ResourceDictionary.ThemeDictionaries>
+                    <ResourceDictionary x:Key="Default">
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="{ThemeResource SystemAccentColor}" Opacity="0.22" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FFFFFFFF" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="{ThemeResource SystemAccentColor}" Opacity="0.32" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FFFFFFFF" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="{ThemeResource SystemAccentColor}" Opacity="0.42" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FFFFFFFF" />
+                    </ResourceDictionary>
+                    <ResourceDictionary x:Key="Light">
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="{ThemeResource SystemAccentColor}" Opacity="0.22" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="#FF162230" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPointerOver" Color="{ThemeResource SystemAccentColor}" Opacity="0.32" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPointerOver" Color="#FF162230" />
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundCheckedPressed" Color="{ThemeResource SystemAccentColor}" Opacity="0.42" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundCheckedPressed" Color="#FF162230" />
+                    </ResourceDictionary>
+                    <ResourceDictionary x:Key="HighContrast">
+                        <SolidColorBrush x:Key="ToggleButtonBackgroundChecked" Color="{ThemeResource SystemColorHighlightColor}" />
+                        <SolidColorBrush x:Key="ToggleButtonForegroundChecked" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                    </ResourceDictionary>
+                </ResourceDictionary.ThemeDictionaries>
+            </ResourceDictionary>
+        </Grid.Resources>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -70,9 +96,13 @@
         <Grid
             x:Name="Toolbar"
             Grid.Row="1"
-            Height="{StaticResource HeaderHeight}"
-            Padding="8,0"
+            MinHeight="{StaticResource HeaderHeight}" SizeChanged="Toolbar_SizeChanged"
+            Padding="8,4"
             ColumnSpacing="2">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
             <!-- Left group = view state (sidebar, page, fit, rotate);
                  right group = actions (find, pen, night, menu). -->
             <Grid.ColumnDefinitions>
@@ -97,7 +127,7 @@
                 Click="SidebarButton_Click"
                 IsEnabled="False"
                 AutomationProperties.Name="Show sidebar" ToolTipService.ToolTip="Toggle sidebar (F9)">
-                <FontIcon Glyph="&#xE8A0;" FontSize="{StaticResource IconGlyphSize}" />
+                <ContentPresenter Content="{Binding Foreground, ElementName=SidebarButton}" ContentTemplate="{StaticResource SidebarGlyph}" />
             </ToggleButton>
 
             <StackPanel
@@ -132,7 +162,7 @@
                 Click="FitWidthButton_Click"
                 IsEnabled="False"
                 AutomationProperties.Name="Fit width" ToolTipService.ToolTip="Fit to width (Ctrl+2)">
-                <FontIcon Glyph="&#xE9A6;" FontSize="{StaticResource IconGlyphSize}" />
+                <ContentPresenter Content="{Binding Foreground, ElementName=FitWidthButton}" ContentTemplate="{StaticResource FitWidthGlyph}" />
             </ToggleButton>
             <StackPanel Grid.Column="4" Orientation="Horizontal">
             <ToggleButton
@@ -141,18 +171,11 @@
                 Click="FitPageButton_Click"
                 IsEnabled="False"
                 AutomationProperties.Name="Fit page" ToolTipService.ToolTip="Fit whole page (Ctrl+0)">
-                <FontIcon Glyph="&#xE9A6;" FontSize="{StaticResource IconGlyphSize}" RenderTransformOrigin="0.5,0.5">
-                    <FontIcon.RenderTransform>
-                        <RotateTransform Angle="90" />
-                    </FontIcon.RenderTransform>
-                </FontIcon>
+                <ContentPresenter Content="{Binding Foreground, ElementName=FitPageButton}" ContentTemplate="{StaticResource FitPageGlyph}" />
             </ToggleButton>
             <Button x:Name="LayoutButton" Style="{StaticResource IconButtonStyle}" IsEnabled="False"
                     AutomationProperties.Name="Page layout" ToolTipService.ToolTip="Page layout">
-                <StackPanel Orientation="Horizontal" Spacing="2">
-                    <Rectangle Width="10" Height="15" RadiusX="1" RadiusY="1" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorPrimaryBrush}" />
-                    <Rectangle x:Name="SecondSheet" Visibility="Collapsed" Width="10" Height="15" RadiusX="1" RadiusY="1" StrokeThickness="1.5" Stroke="{ThemeResource TextFillColorPrimaryBrush}" />
-                </StackPanel>
+                <ContentPresenter Content="{Binding Foreground, ElementName=LayoutButton}" ContentTemplate="{StaticResource LayoutGlyph}" />
                 <Button.Flyout>
                     <MenuFlyout>
                         <ToggleMenuFlyoutItem x:Name="SingleItem" Text="Single page" Click="Single_Click" />
@@ -171,12 +194,7 @@
                 Click="RotateLeftButton_Click"
                 IsEnabled="False"
                 AutomationProperties.Name="Rotate left" ToolTipService.ToolTip="Rotate left (Ctrl+Shift+R)">
-                <!-- Mirrored rotate-right glyph, so the pair always matches. -->
-                <FontIcon Glyph="&#xE7AD;" FontSize="{StaticResource IconGlyphSize}" RenderTransformOrigin="0.5,0.5">
-                    <FontIcon.RenderTransform>
-                        <ScaleTransform ScaleX="-1" />
-                    </FontIcon.RenderTransform>
-                </FontIcon>
+                <ContentPresenter Content="{Binding Foreground, ElementName=RotateLeftButton}" ContentTemplate="{StaticResource RotateLeftGlyph}" />
             </Button>
             <Button
                 x:Name="RotateRightButton"
@@ -185,7 +203,7 @@
                 Click="RotateButton_Click"
                 IsEnabled="False"
                 AutomationProperties.Name="Rotate right" ToolTipService.ToolTip="Rotate right (Ctrl+R)">
-                <FontIcon Glyph="&#xE7AD;" FontSize="{StaticResource IconGlyphSize}" />
+                <ContentPresenter Content="{Binding Foreground, ElementName=RotateRightButton}" ContentTemplate="{StaticResource RotateRightGlyph}" />
             </Button>
 
             <!-- Annotation tools, centred in the toolbar's empty middle column
@@ -200,7 +218,7 @@
                 Grid.Column="0"
                 Grid.ColumnSpan="12"
                 Orientation="Horizontal"
-                Spacing="2"
+                x:Name="EditTools" Spacing="2"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center">
                 <ToggleButton
@@ -209,7 +227,12 @@
                     Click="PenToolButton_Click"
                     IsEnabled="False"
                     AutomationProperties.Name="Pen" ToolTipService.ToolTip="Draw with pen (Ctrl+E)">
-                    <FontIcon Glyph="&#xE70F;" FontSize="{StaticResource IconGlyphSize}" />
+                    <Grid>
+                        <ContentPresenter Content="{Binding Foreground, ElementName=PenToolButton}" ContentTemplate="{StaticResource PenGlyph}" />
+                        <Border x:Name="PenColorStrip" Height="4" Width="18" VerticalAlignment="Bottom"
+                                Margin="0,0,0,-5" CornerRadius="2" BorderThickness="0.5"
+                                BorderBrush="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </Grid>
                 </ToggleButton>
                 <ToggleButton
                     x:Name="HighlighterToolButton"
@@ -217,7 +240,12 @@
                     Click="HighlighterToolButton_Click"
                     IsEnabled="False"
                     AutomationProperties.Name="Highlighter" ToolTipService.ToolTip="Highlight text (Ctrl+Shift+H)">
-                    <FontIcon Glyph="&#xE891;" FontSize="{StaticResource IconGlyphSize}" />
+                    <Grid>
+                        <ContentPresenter Content="{Binding Foreground, ElementName=HighlighterToolButton}" ContentTemplate="{StaticResource HighlighterGlyph}" />
+                        <Border x:Name="HighlighterColorStrip" Height="4" Width="18" VerticalAlignment="Bottom"
+                                Margin="0,0,0,-5" CornerRadius="2" BorderThickness="0.5"
+                                BorderBrush="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </Grid>
                 </ToggleButton>
                 <ToggleButton
                     x:Name="NoteToolButton"
@@ -225,7 +253,7 @@
                     Click="NoteToolButton_Click"
                     IsEnabled="False"
                     AutomationProperties.Name="Sticky note" ToolTipService.ToolTip="Add a sticky note (Ctrl+6)">
-                    <FontIcon Glyph="&#xE70B;" FontSize="{StaticResource IconGlyphSize}" />
+                    <ContentPresenter Content="{Binding Foreground, ElementName=NoteToolButton}" ContentTemplate="{StaticResource NoteGlyph}" />
                 </ToggleButton>
                 <ToggleButton
                     x:Name="TextToolButton"
@@ -233,7 +261,7 @@
                     Click="TextToolButton_Click"
                     IsEnabled="False"
                     AutomationProperties.Name="Text" ToolTipService.ToolTip="Add a text box">
-                    <FontIcon Glyph="&#xE8D2;" FontSize="{StaticResource IconGlyphSize}" />
+                    <ContentPresenter Content="{Binding Foreground, ElementName=TextToolButton}" ContentTemplate="{StaticResource TextGlyph}" />
                 </ToggleButton>
                 <ToggleButton
                     x:Name="ImageToolButton"
@@ -241,7 +269,7 @@
                     Click="ImageToolButton_Click"
                     IsEnabled="False"
                     AutomationProperties.Name="Picture" ToolTipService.ToolTip="Choose a picture, then click to place or drag to size">
-                    <FontIcon Glyph="&#xEB9F;" FontSize="{StaticResource IconGlyphSize}" />
+                    <ContentPresenter Content="{Binding Foreground, ElementName=ImageToolButton}" ContentTemplate="{StaticResource ImageGlyph}" />
                 </ToggleButton>
                 <ToggleButton
                     x:Name="SignToolButton"
@@ -249,7 +277,7 @@
                     Click="SignToolButton_Click"
                     IsEnabled="False"
                     AutomationProperties.Name="Sign" ToolTipService.ToolTip="Draw, type, import or choose a signature">
-                    <FontIcon Glyph="&#xEE56;" FontSize="{StaticResource IconGlyphSize}" />
+                    <ContentPresenter Content="{Binding Foreground, ElementName=SignToolButton}" ContentTemplate="{StaticResource SignGlyph}" />
                 </ToggleButton>
                 <ToggleButton
                     x:Name="EraserToolButton"
@@ -257,7 +285,7 @@
                     Click="EraserToolButton_Click"
                     IsEnabled="False"
                     AutomationProperties.Name="Eraser" ToolTipService.ToolTip="Erase an annotation">
-                    <FontIcon Glyph="&#xE75C;" FontSize="{StaticResource IconGlyphSize}" />
+                    <ContentPresenter Content="{Binding Foreground, ElementName=EraserToolButton}" ContentTemplate="{StaticResource EraserGlyph}" />
                 </ToggleButton>
             </StackPanel>
 
@@ -268,7 +296,7 @@
                 Click="FindButton_Click"
                 IsEnabled="False"
                 AutomationProperties.Name="Find in document" ToolTipService.ToolTip="Find in document (Ctrl+F)">
-                <FontIcon Glyph="&#xE721;" FontSize="{StaticResource IconGlyphSize}" />
+                <ContentPresenter Content="{Binding Foreground, ElementName=FindButton}" ContentTemplate="{StaticResource FindGlyph}" />
             </Button>
             <ToggleButton
                 x:Name="NightButton"
@@ -277,14 +305,15 @@
                 Click="NightButton_Click"
                 IsEnabled="False"
                 AutomationProperties.Name="Night mode" ToolTipService.ToolTip="Toggle night mode (Ctrl+I)">
-                <FontIcon Glyph="&#xE708;" FontSize="{StaticResource IconGlyphSize}" />
+                <ContentPresenter Content="{Binding Foreground, ElementName=NightButton}" ContentTemplate="{StaticResource NightGlyph}" />
             </ToggleButton>
             <Button
                 x:Name="MenuButton"
                 Grid.Column="11"
                 Style="{StaticResource IconButtonStyle}"
                 AutomationProperties.Name="Menu" ToolTipService.ToolTip="Open menu">
-                <FontIcon Glyph="&#xE700;" FontSize="{StaticResource IconGlyphSize}" />
+                <Path Style="{StaticResource ReaderGlyph}" Stroke="{Binding Foreground, ElementName=MenuButton}"
+                      Data="M3 5H17 M3 10H17 M3 15H17" />
                 <Button.Flyout>
                     <MenuFlyout Placement="BottomEdgeAlignedRight">
                         <MenuFlyoutItem x:Name="OpenMenuItem" Text="Open…" Click="OpenButton_Click" KeyboardAcceleratorTextOverride="Ctrl+O">
@@ -377,6 +406,11 @@
         </Grid>
 
         <Grid Grid.Row="2">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid Grid.Row="1">
             <!-- The selected tab's DocumentView is swapped in here. -->
             <ContentControl
                 x:Name="DocHost"
@@ -526,7 +560,7 @@
                         Click="ZoomOutButton_Click"
                         IsEnabled="False"
                         AutomationProperties.Name="Zoom out" ToolTipService.ToolTip="Zoom out (Ctrl+Minus)">
-                        <FontIcon Glyph="&#xE738;" FontSize="14" />
+                        <ContentPresenter Content="{Binding Foreground, ElementName=ZoomOutButton}" ContentTemplate="{StaticResource ZoomOutGlyph}" />
                     </Button>
                     <Button
                         x:Name="ZoomLabelButton"
@@ -538,17 +572,28 @@
                         CornerRadius="20"
                         IsEnabled="False"
                         AutomationProperties.Name="Zoom level" ToolTipService.ToolTip="Zoom level">
-                        <TextBlock x:Name="ZoomLabel" Text="100%" Style="{StaticResource CaptionTextBlockStyle}" />
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <TextBlock x:Name="ZoomLabel" Text="100%" FontWeight="SemiBold" />
+                            <Path VerticalAlignment="Center" Stroke="{ThemeResource TextFillColorSecondaryBrush}"
+                                  StrokeThickness="1.5" StrokeLineJoin="Round" Data="M1 1L5 5 9 1" />
+                        </StackPanel>
                         <Button.Flyout>
-                            <MenuFlyout Placement="Top">
-                                <MenuFlyoutItem Text="50%" Click="ZoomPreset_Click" Tag="0.5" />
-                                <MenuFlyoutItem Text="100%" Click="ZoomPreset_Click" Tag="1.0" KeyboardAcceleratorTextOverride="Ctrl+1" />
-                                <MenuFlyoutItem Text="150%" Click="ZoomPreset_Click" Tag="1.5" />
-                                <MenuFlyoutItem Text="200%" Click="ZoomPreset_Click" Tag="2.0" />
-                                <MenuFlyoutSeparator />
-                                <ToggleMenuFlyoutItem x:Name="FitWidthItem" Text="Fit width" Click="FitWidthButton_Click" KeyboardAcceleratorTextOverride="Ctrl+2" />
+                            <MenuFlyout x:Name="ZoomMenu" Placement="Top">
                                 <ToggleMenuFlyoutItem x:Name="FitPageItem" Text="Fit page" Click="FitPageButton_Click" KeyboardAcceleratorTextOverride="Ctrl+0" />
-
+                                <ToggleMenuFlyoutItem x:Name="FitWidthItem" Text="Fit width" Click="FitWidthButton_Click" KeyboardAcceleratorTextOverride="Ctrl+2" />
+                                <ToggleMenuFlyoutItem x:Name="AutoZoomItem" Text="Automatic" Click="AutoZoom_Click"
+                                                      ToolTipService.ToolTip="Fit the width up to 100%" />
+                                <MenuFlyoutSeparator />
+                                <ToggleMenuFlyoutItem Text="50%" Click="ZoomPreset_Click" Tag="0.5" />
+                                <ToggleMenuFlyoutItem Text="70%" Click="ZoomPreset_Click" Tag="0.7" />
+                                <ToggleMenuFlyoutItem Text="85%" Click="ZoomPreset_Click" Tag="0.85" />
+                                <ToggleMenuFlyoutItem Text="100%" Click="ZoomPreset_Click" Tag="1.0" KeyboardAcceleratorTextOverride="Ctrl+1" />
+                                <ToggleMenuFlyoutItem Text="125%" Click="ZoomPreset_Click" Tag="1.25" />
+                                <ToggleMenuFlyoutItem Text="150%" Click="ZoomPreset_Click" Tag="1.5" />
+                                <ToggleMenuFlyoutItem Text="175%" Click="ZoomPreset_Click" Tag="1.75" />
+                                <ToggleMenuFlyoutItem Text="200%" Click="ZoomPreset_Click" Tag="2.0" />
+                                <ToggleMenuFlyoutItem Text="300%" Click="ZoomPreset_Click" Tag="3.0" />
+                                <ToggleMenuFlyoutItem Text="400%" Click="ZoomPreset_Click" Tag="4.0" />
                             </MenuFlyout>
                         </Button.Flyout>
                     </Button>
@@ -558,72 +603,75 @@
                         Click="ZoomInButton_Click"
                         IsEnabled="False"
                         AutomationProperties.Name="Zoom in" ToolTipService.ToolTip="Zoom in (Ctrl+Plus)">
-                        <FontIcon Glyph="&#xE710;" FontSize="14" />
+                        <ContentPresenter Content="{Binding Foreground, ElementName=ZoomInButton}" ContentTemplate="{StaticResource ZoomInGlyph}" />
                     </Button>
                 </StackPanel>
             </Border>
 
-            <!-- Find bar -->
+            </Grid>
+            <!-- Document search reserves space above the PDF. Commands float over it. -->
             <Border
-                x:Name="FindBar" Width="470"
+                x:Name="FindBar" MaxWidth="830"
                 Visibility="Collapsed"
                 VerticalAlignment="Top"
-                HorizontalAlignment="Right"
-                Margin="0,8,16,0"
+                HorizontalAlignment="Stretch"
+                Margin="8,4,8,8"
                 Padding="6"
                 Background="{ThemeResource AcrylicBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
-                CornerRadius="8">
+                CornerRadius="{StaticResource RadiusMenu}">
                 <StackPanel Spacing="6">
-                <StackPanel Orientation="Horizontal" Spacing="4">
+                <Grid ColumnSpacing="8" SizeChanged="SearchRow_SizeChanged">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Spacing="4">
                     <ToggleButton x:Name="DocumentTab" Content="Document" Click="DocumentTab_Click" ToolTipService.ToolTip="Find in document (Ctrl+F)" />
                     <ToggleButton x:Name="CommandsTab" Content="Commands" Click="CommandsTab_Click" ToolTipService.ToolTip="Find a command (Ctrl+K)" />
                 </StackPanel>
-                <Grid ColumnSpacing="4">
+                <Grid x:Name="QueryControls" Grid.Column="1" ColumnSpacing="4">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
                     <TextBox
-                        x:Name="FindBox"
+                        x:Name="FindBox" VerticalAlignment="Center" CornerRadius="{StaticResource RadiusMedium}"
                         AutomationProperties.Name="Search"
                         PlaceholderText="Find in document"
                         TextChanged="FindBox_TextChanged"
                         KeyDown="FindBox_KeyDown" />
                     <StackPanel x:Name="DocumentActions" Grid.Column="1" Orientation="Horizontal" Spacing="4">
                     <TextBlock
-                        x:Name="FindCount"
+                        x:Name="FindCount" MaxWidth="110" TextTrimming="CharacterEllipsis"
                         VerticalAlignment="Center"
                         MinWidth="64"
                         Margin="4,0"
                         Style="{StaticResource CaptionTextBlockStyle}"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <!-- These four were the smallest targets in the app, about
-                         28x26 from padding alone. Squared off to the touch
-                         minimum; the glyphs are unchanged. -->
-                    <ToggleButton x:Name="MatchCaseButton" Click="MatchCase_Click" AutomationProperties.Name="Match case" ToolTipService.ToolTip="Match case"
+                    <!-- Keep 40 DIP targets, even when the query row wraps. -->
+                    <ToggleButton x:Name="MatchCaseButton" CornerRadius="{StaticResource RadiusMedium}" Click="MatchCase_Click" AutomationProperties.Name="Match case" ToolTipService.ToolTip="Match case"
                                   Width="{StaticResource TouchTargetMin}" Height="{StaticResource TouchTargetMin}" Padding="0">
                         <TextBlock Text="Aa" FontSize="13" />
                     </ToggleButton>
-                    <Button x:Name="FindPrev" Click="FindPrev_Click" AutomationProperties.Name="Previous match" ToolTipService.ToolTip="Previous match (Shift+F3)"
+                    <Button x:Name="FindPrev" CornerRadius="{StaticResource RadiusMedium}" Click="FindPrev_Click" AutomationProperties.Name="Previous match" ToolTipService.ToolTip="Previous match (Shift+F3)"
                             Width="{StaticResource TouchTargetMin}" Height="{StaticResource TouchTargetMin}" Padding="0">
-                        <FontIcon Glyph="&#xE70E;" FontSize="12" />
+                        <Path Style="{StaticResource ReaderGlyph}" Stroke="{Binding Foreground, ElementName=FindPrev}"
+                      Data="M4 9L10 3 16 9 M10 3V17" />
                     </Button>
-                    <Button x:Name="FindNext" Click="FindNext_Click" AutomationProperties.Name="Next match" ToolTipService.ToolTip="Next match (F3)"
+                    <Button x:Name="FindNext" CornerRadius="{StaticResource RadiusMedium}" Click="FindNext_Click" AutomationProperties.Name="Next match" ToolTipService.ToolTip="Next match (F3)"
                             Width="{StaticResource TouchTargetMin}" Height="{StaticResource TouchTargetMin}" Padding="0">
-                        <FontIcon Glyph="&#xE70D;" FontSize="12" />
+                        <Path Style="{StaticResource ReaderGlyph}" Stroke="{Binding Foreground, ElementName=FindNext}"
+                      Data="M4 11L10 17 16 11 M10 17V3" />
                     </Button>
                     </StackPanel>
-                    <Button Grid.Column="2" x:Name="FindClose" Click="FindClose_Click" AutomationProperties.Name="Close find bar" ToolTipService.ToolTip="Close search (Esc)"
+                    <Button Grid.Column="2" x:Name="FindClose" CornerRadius="{StaticResource RadiusMedium}" Click="FindClose_Click" AutomationProperties.Name="Close find bar" ToolTipService.ToolTip="Close search (Esc)"
                             Width="{StaticResource TouchTargetMin}" Height="{StaticResource TouchTargetMin}" Padding="0">
-                        <FontIcon Glyph="&#xE711;" FontSize="12" />
+                        <Path Style="{StaticResource ReaderGlyph}" Stroke="{Binding Foreground, ElementName=FindClose}"
+                      Data="M5 5L15 15 M5 15L15 5" />
                     </Button>
                 </Grid>
-                <ListView x:Name="DocumentResults" MaxHeight="190" Visibility="Collapsed"
-                          AutomationProperties.Name="Document matches" DisplayMemberPath="DisplayText"
-                          IsItemClickEnabled="True" ItemClick="DocumentResult_Click" />
+                </Grid>
                 <Grid x:Name="PaletteHost" />
                 </StackPanel>
             </Border>
