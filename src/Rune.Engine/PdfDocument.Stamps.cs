@@ -49,7 +49,13 @@ public sealed partial class PdfDocument
     public AnnotationSpec? AddStamp(
         int pageIndex, double x, double y, double widthPt, double heightPt,
         byte[] bgra, int pixelWidth, int pixelHeight)
+        => AddStamp(pageIndex, x, y, widthPt, heightPt, bgra, pixelWidth, pixelHeight, out _);
+
+    public AnnotationSpec? AddStamp(
+        int pageIndex, double x, double y, double widthPt, double heightPt,
+        byte[] bgra, int pixelWidth, int pixelHeight, out int index)
     {
+        index = -1;
         ArgumentOutOfRangeException.ThrowIfNegative(pageIndex);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(pageIndex, PageCount);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pixelWidth);
@@ -89,6 +95,7 @@ public sealed partial class PdfDocument
                     AttachStampImageLocked(page, annot, stamp, l, b, r, t);
                     PdfiumNative.SetAnnotPrintFlag(annot);
 
+                    index = PdfiumNative.GetAnnotCount(page) - 1;
                     spec = new AnnotationSpec(
                         pageIndex,
                         PdfiumNative.AnnotStamp,

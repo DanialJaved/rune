@@ -34,6 +34,7 @@ public sealed partial class PdfViewer
     private string _pendingLabel = "signature";
 
     private bool _placingStamp;
+    private bool _savingStamp;
     private int _placementPage = -1;
     private Point _placementStart;
     private Point _placementEnd;
@@ -72,6 +73,8 @@ public sealed partial class PdfViewer
     /// <param name="label">What undo should call it: "signature" or "image".</param>
     public void SetPendingStamp(byte[] bgra, int width, int height, string label)
     {
+        ClearObjectSelection();
+        _placementHover = null;
         _pendingBgra = bgra;
         _pendingPixelW = width;
         _pendingPixelH = height;
@@ -84,6 +87,7 @@ public sealed partial class PdfViewer
 
     public void ClearPendingStamp()
     {
+        _placementHover = null;
         _pendingBgra = null;
         _pendingGhost?.Dispose();
         _pendingGhost = null;
@@ -92,17 +96,15 @@ public sealed partial class PdfViewer
     }
 
     /// <summary>
-    /// A width that suits the picture as it stands: its natural size at 96 dpi,
-    /// but never more than half the page, so a phone photo does not arm wider
-    /// than the paper it is going onto.
+    /// Keep a new photo manageable even at high zoom or after a very large previous placement.
     /// </summary>
-    public double NaturalWidthPt(int pixelWidth)
+    public double PictureWidthPt(int width, int height, double remembered)
     {
-        double natural = pixelWidth * 72.0 / 96.0;
-        double half = _pageSizes.Length > 0
-            ? _pageSizes[Math.Clamp(_currentPage, 0, _pageSizes.Length - 1)].Width / 2.0
-            : natural;
-        return Math.Clamp(Math.Min(natural, half), 24, 720);
+        if (_layout is null) return 144;
+        var page = _layout.GetPageRect(_currentPage);
+        double cap = Math.Min(Math.Min(page.Width, ViewportW), Math.Min(page.Height, ViewportH) * width / height);
+        double preferred = remembered > 0 ? remembered : width * 0.75;
+        return Math.Min(Math.Max(72, preferred), cap * 0.5 / _zoom);
     }
 
     /// <summary>True when a placement drag was cancelled, so Esc can be consumed.</summary>
@@ -168,7 +170,7 @@ public sealed partial class PdfViewer
 
     private void BeginStampPlacement(Point docPoint, Pointer pointer, bool touch)
     {
-        if (_layout is null || _document is null || !HasPendingStamp)
+        if (_savingStamp || _layout is null || _document is null || !HasPendingStamp)
         {
             return;
         }
@@ -197,28 +199,14 @@ public sealed partial class PdfViewer
     /// A drag shorter than a few pixels in either axis counts as a click and
     /// uses the remembered width instead.
     /// </summary>
-    private Rect PlacementBox()
+    private Rect PlacementBox() => PlacementBox(_placementPage, _placementStart, _placementEnd);
+
+    private Rect PlacementBox(int page, Point start, Point end)
     {
-        double aspect = _pendingPixelH / (double)Math.Max(1, _pendingPixelW);
-        double dragX = Math.Abs(_placementEnd.X - _placementStart.X);
-
-        // A click (or a negligible drag) places at the remembered size, anchored
-        // at the press point. A finger never lands as still as a mouse click, so
-        // 8 px of jitter used to read as a deliberate drag and size the picture
-        // at whatever the wobble happened to be.
-        if (dragX < TouchMetrics.PlacementDragThreshold(_placementFromTouch))
-        {
-            double w = PendingWidthPt * _zoom;
-            return new Rect(_placementStart.X, _placementStart.Y, w, w * aspect);
-        }
-
-        // Width follows the drag; height follows the picture's aspect, so it is
-        // never stretched. Dragging left/up still works.
-        double width = dragX;
-        double height = width * aspect;
-        double x = Math.Min(_placementStart.X, _placementEnd.X);
-        double y = _placementEnd.Y < _placementStart.Y ? _placementStart.Y - height : _placementStart.Y;
-        return new Rect(x, y, width, height);
+        var box = ViewerGeometry.StampBox(_layout!.GetPageRect(page), start.X, start.Y,
+            end.X - start.X, end.Y - start.Y, PendingWidthPt * _zoom,
+            (double)_pendingPixelH / _pendingPixelW, TouchMetrics.PlacementDragThreshold(_placementFromTouch));
+        return new Rect(box.X, box.Y, box.Width, box.Height);
     }
 
     private async void CommitStampPlacement()
@@ -251,31 +239,49 @@ public sealed partial class PdfViewer
         var (stampBgra, pw, ph) = SignatureMatte.RotateQuarterTurns(
             bgra, _pendingPixelW, _pendingPixelH, 4 - _rotation);
 
+        double onScreenWidthPt = box.Width / _zoom;
+        string label = _pendingLabel;
+        int index = -1;
         AnnotationSpec? spec;
+        _savingStamp = true;
         try
         {
             spec = await _scheduler.RunAsync(PdfWorkPriority.Interactive,
-                () => document.AddStamp(page, localX, localY, widthPt, heightPt, stampBgra, pw, ph));
+                () => document.AddStamp(page, localX, localY, widthPt, heightPt, stampBgra, pw, ph, out index));
         }
-        catch
+        catch (Exception ex)
         {
-            Canvas.Invalidate(); // document swapped or closed mid-placement
+            if (_document == document && ex is not OperationCanceledException)
+            {
+                Rune.Services.ErrorLog.Default.Write(nameof(CommitStampPlacement), ex);
+                HighlightNotice.Message = $"Could not place the {label}. Try again or choose another image.";
+                HighlightNotice.IsOpen = true;
+            }
+            Canvas.Invalidate();
             return;
+        }
+        finally
+        {
+            _savingStamp = false;
         }
         if (_document != document)
         {
             return;
         }
 
-        // The remembered width is the on-screen one, so a later placement at a
-        // different rotation still comes back the size the user last chose.
-        double onScreenWidthPt = box.Width / _zoom;
-        PendingWidthPt = onScreenWidthPt;
-        StampPlaced?.Invoke(this, onScreenWidthPt);
+        if (spec is null) return;
+        if (_pendingBgra == bgra && IsPlacementTool)
+        {
+            StampPlaced?.Invoke(this, onScreenWidthPt);
+            ClearPendingStamp();
+            ActiveTool = AnnotationTool.None;
+            _selected = (page, index, new Rect(localX, localY, widthPt, heightPt), StampKind.Image);
+            Canvas.Invalidate();
+        }
 
         InvalidatePage(page);
         DocumentEdited?.Invoke(this, EventArgs.Empty);
-        RaiseAnnotationAdded(_pendingLabel, page, spec);
+        RaiseAnnotationAdded(label, page, spec);
     }
 
     // ---- ghost ----
@@ -302,9 +308,8 @@ public sealed partial class PdfViewer
         }
         else if (_placementHover is { } hover)
         {
-            double aspect = _pendingPixelH / (double)Math.Max(1, _pendingPixelW);
-            double w = PendingWidthPt * _zoom;
-            box = new Rect(hover.X, hover.Y, w, w * aspect);
+            if (_layout is null) return;
+            box = PlacementBox(_layout.PageAt(hover.X, hover.Y), hover, hover);
         }
         else
         {

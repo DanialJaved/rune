@@ -46,6 +46,35 @@ public class StampTests
         return pixels;
     }
 
+    [Theory]
+    [InlineData(0, 0, 0.1)]
+    [InlineData(0, 0, 5)]
+    [InlineData(-120, -60, 0.5)]
+    [InlineData(120, 60, 0.5)]
+    [InlineData(0, -180, 1)]
+    public void StampPreviewStaysInsidePage(double dx, double dy, double aspect)
+    {
+        var page = new DipRect(350, 24000, 300, 450);
+        var box = ViewerGeometry.StampBox(page, 630, 24430, dx, dy, 220, aspect, 5);
+        Assert.True(box.X >= page.X && box.Y >= page.Y);
+        Assert.True(box.Right <= page.Right && box.Bottom <= page.Bottom);
+        Assert.True(box.Width > 0);
+        Assert.Equal(aspect, box.Height / box.Width, 6);
+        if (dx == -120) Assert.Equal(new DipRect(510, 24370, 120, 60), box);
+        if (dy == -180) Assert.Equal(20, box.Width);
+    }
+
+    [Fact]
+    public void PlacementReturnsEditableIndexOfNewPicture()
+    {
+        using var doc = PdfDocument.Open(PixelAssert.CorpusPath("hello.pdf"));
+        doc.AddStamp(0, 10, 10, 90, 30, SolidBlack(90, 30), 90, 30);
+        doc.AddStamp(0, 40, 50, 90, 30, SolidBlack(90, 30), 90, 30, out var index);
+        Assert.Equal(1, index);
+        Assert.Equal(StampKind.Image, doc.GetStampKind(0, index));
+        Assert.NotNull(doc.ResizeStamp(0, index, 40, 50, 180, 60));
+    }
+
     [Fact]
     public void AddStamp_CreatesAStampAnnotation()
     {

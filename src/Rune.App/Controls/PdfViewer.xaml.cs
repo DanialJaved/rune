@@ -97,7 +97,7 @@ public sealed partial class PdfViewer : UserControl
     // Link hit-testing: per-page links, extracted lazily off the UI thread.
     private readonly Dictionary<int, IReadOnlyList<PdfLink>> _links = [];
     private readonly HashSet<int> _linksRequested = [];
-    private bool _pointerOverLink;
+    private Microsoft.UI.Input.InputSystemCursorShape? _shownCursor;
 
     // Per-page text maps (text + char boxes) so selection hit-testing never
     // calls PDFium on the pointer path. Prefetched for visible pages.
@@ -211,30 +211,26 @@ public sealed partial class PdfViewer : UserControl
                 return;
             }
             ClearHighlight();
+            if (value != AnnotationTool.None) ClearObjectSelection();
+            if (value is not (AnnotationTool.Image or AnnotationTool.Signature) && HasPendingStamp)
+                ClearPendingStamp();
             _activeTool = value;
             if (_isDrawingInk && value != AnnotationTool.Pen)
             {
                 CancelInkStroke();
             }
             ClearSelectionState();
-            _pointerOverLink = false;
-            MarkerBadge.Visibility = Visibility.Collapsed;
-            ProtectedCursor = Microsoft.UI.Input.InputSystemCursor.Create(CursorFor(value));
+            ResetCursor();
             ActiveToolChanged?.Invoke(this, value);
         }
     }
 
     private Microsoft.UI.Input.InputSystemCursorShape CursorFor(AnnotationTool tool) => tool switch
     {
-        AnnotationTool.Highlighter => Microsoft.UI.Input.InputSystemCursorShape.IBeam,
+        AnnotationTool.Text or AnnotationTool.Highlighter => Microsoft.UI.Input.InputSystemCursorShape.IBeam,
         AnnotationTool.None when !_hand => Microsoft.UI.Input.InputSystemCursorShape.IBeam,
         AnnotationTool.Pen => Microsoft.UI.Input.InputSystemCursorShape.Cross,
-        // A note, a picture and a signature are all placed at a point, so the
-        // crosshair says where the point is.
-        AnnotationTool.Note or AnnotationTool.Signature or AnnotationTool.Image
-            => Microsoft.UI.Input.InputSystemCursorShape.Cross,
         AnnotationTool.None when _hand => Microsoft.UI.Input.InputSystemCursorShape.Hand,
-        AnnotationTool.Eraser => Microsoft.UI.Input.InputSystemCursorShape.Hand,
         _ => Microsoft.UI.Input.InputSystemCursorShape.Arrow,
     };
 
@@ -322,12 +318,8 @@ public sealed partial class PdfViewer : UserControl
         Canvas.PointerPressed += Canvas_PointerPressed;
         Canvas.PointerReleased += Canvas_PointerReleased;
         Canvas.RightTapped += Canvas_RightTapped;
-        Canvas.PointerExited += (_, _) =>
-        {
-            MarkerBadge.Visibility = Visibility.Collapsed;
-            SetLinkCursor(false);
-        };
-        ProtectedCursor = Microsoft.UI.Input.InputSystemCursor.Create(CursorFor(ActiveTool));
+        Canvas.PointerEntered += (_, e) => UpdatePointer(e);
+        ResetCursor();
 
         // A gesture the system takes away never raises PointerReleased. Touch
         // makes that routine — the ScrollViewer's pan wins the contact and the
@@ -461,6 +453,8 @@ public sealed partial class PdfViewer : UserControl
         (double Zoom, int Rotation, double Fraction, ReadingLayout Mode, int Page, bool Paged)? position = null)
     {
         ClearHighlight();
+        ClearObjectSelection();
+        ClearPendingStamp();
         // Commit any in-flight field edit before letting go of the old document.
         if (_document is not null && IsFormFieldFocused)
         {
@@ -1320,7 +1314,7 @@ public sealed partial class PdfViewer : UserControl
     }
 
     /// <summary>Stops tile production ahead of a page mutation (stale requests would be out of range).</summary>
-    internal void PreparePageMutation() { ClearHighlight(); _scheduler.SetDesired([]); }
+    internal void PreparePageMutation() { ClearHighlight(); ClearObjectSelection(); _scheduler.SetDesired([]); }
 
     /// <summary>
     /// Rebuilds every page-derived cache after pages were deleted/moved/
@@ -1854,17 +1848,7 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (ActiveTool == AnnotationTool.Highlighter &&
-            e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse)
-        {
-            var pos = e.GetCurrentPoint(this).Position;
-            MarkerOffset.X = pos.X + 7;
-            MarkerOffset.Y = pos.Y + 6;
-            if (MarkerBadge.Fill is not Microsoft.UI.Xaml.Media.SolidColorBrush brush || brush.Color != _markupColor)
-                MarkerBadge.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(_markupColor);
-            MarkerBadge.Visibility = pos.X >= 0 && pos.X < ActualWidth - 24 && pos.Y >= 0 && pos.Y < ActualHeight - 24
-                ? Visibility.Visible : Visibility.Collapsed;
-        }
+        UpdatePointer(e);
         var doc = DocumentPointFromPointer(e);
 
         if (MovePan(e))
@@ -1936,15 +1920,11 @@ public sealed partial class PdfViewer : UserControl
             Canvas.Invalidate();
         }
 
-        // Only offer the link cursor while reading; an armed tool owns the pointer.
-        if (_activeTool == AnnotationTool.None)
-        {
-            SetLinkCursor(HitTestLink(doc) is not null);
-        }
     }
 
     private void Canvas_PointerExited(object sender, PointerRoutedEventArgs e)
     {
+        ResetCursor();
         // Leave no ghost stranded at the edge when the pointer goes elsewhere.
         if (UpdateStampHover(null))
         {
@@ -2097,6 +2077,7 @@ public sealed partial class PdfViewer : UserControl
         {
             e.Handled = true;
         }
+        UpdatePointer(e);
         if (click) _ = SelectHighlightAsync(point, false);
     }
 
@@ -2124,6 +2105,7 @@ public sealed partial class PdfViewer : UserControl
         {
             if (pointer != null && pointer.PointerId != pan.Id) return false;
             _pan = null;
+            ResetCursor();
             _activePointer = null;
             if (pointer != null) Canvas.ReleasePointerCapture(pointer);
             if (!cancelled && !_moved && pan.Link is { } link && docPoint is { } at && HitTestLink(at) == link)
@@ -2141,6 +2123,8 @@ public sealed partial class PdfViewer : UserControl
 
         bool had = true;
 
+        if (!cancelled && _placingStamp && docPoint is { } final)
+            UpdateStampPlacement(final);
         if (_isDrawingInk)
         {
             _inkPointerId = null;
@@ -2706,16 +2690,80 @@ public sealed partial class PdfViewer : UserControl
         _pageTextRequested.Clear();
     }
 
-    private void SetLinkCursor(bool overLink)
+    private void ResetCursor()
     {
-        if (overLink == _pointerOverLink)
+        Palm.Visibility = ToolBadge.Visibility = MarkerBadge.Visibility = Visibility.Collapsed;
+        ShowCursor(CursorFor(ActiveTool));
+    }
+
+    private void ShowCursor(Microsoft.UI.Input.InputSystemCursorShape? shape)
+    {
+        if (shape == _shownCursor) return;
+        _shownCursor = shape;
+        ProtectedCursor = shape.HasValue ? Microsoft.UI.Input.InputSystemCursor.Create(shape.Value) : null;
+    }
+
+    private void UpdatePointer(PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse) return;
+        var pos = e.GetCurrentPoint(this).Position;
+        if (pos.X < 0 || pos.Y < 0 || pos.X >= ActualWidth || pos.Y >= ActualHeight)
         {
+            ResetCursor();
             return;
         }
-        _pointerOverLink = overLink;
-        ProtectedCursor = Microsoft.UI.Input.InputSystemCursor.Create(
-            overLink ? Microsoft.UI.Input.InputSystemCursorShape.Hand
-                     : CursorFor(_activeTool));
+        var doc = DocumentPointFromPointer(e);
+        if (ActiveTool == AnnotationTool.None)
+        {
+            var shape = _pan != null ? null : ObjectCursor(doc);
+            if (_pan == null && shape == null && HitTestLink(doc) != null)
+                shape = Microsoft.UI.Input.InputSystemCursorShape.Hand;
+            bool palm = _hand && shape == null;
+            Palm.Visibility = palm ? Visibility.Visible : Visibility.Collapsed;
+            if (palm)
+            {
+                PalmOffset.X = pos.X - 12;
+                PalmOffset.Y = pos.Y - 13;
+                OpenHand.Visibility = _pan == null ? Visibility.Visible : Visibility.Collapsed;
+                ClosedHand.Visibility = _pan != null ? Visibility.Visible : Visibility.Collapsed;
+            }
+            ShowCursor(palm ? null : shape ?? CursorFor(ActiveTool));
+            return;
+        }
+        if (ActiveTool == AnnotationTool.Highlighter)
+        {
+            MarkerOffset.X = pos.X + 7;
+            MarkerOffset.Y = pos.Y + 6;
+            if (MarkerBadge.Fill is not Microsoft.UI.Xaml.Media.SolidColorBrush brush || brush.Color != _markupColor)
+                MarkerBadge.Fill = new Microsoft.UI.Xaml.Media.SolidColorBrush(_markupColor);
+            MarkerBadge.Visibility = Visibility.Visible;
+            return;
+        }
+        string glyph = ActiveTool switch
+        {
+            AnnotationTool.Pen => "\uE70F",
+            AnnotationTool.Note => "\uE70B",
+            AnnotationTool.Eraser => "\uE75C",
+            _ => ""
+        };
+        if (glyph.Length == 0) return;
+        ToolOffset.X = pos.X + 10;
+        ToolOffset.Y = pos.Y + 12;
+        if (ToolGlyph.Glyph != glyph) ToolGlyph.Glyph = glyph;
+        ToolBadge.Visibility = Visibility.Visible;
+    }
+
+    private Microsoft.UI.Input.InputSystemCursorShape? ObjectCursor(Point doc)
+    {
+        if (_layout == null || _selected is not { } item || !_layout.ContainsPage(item.Page)) return null;
+        var local = ToPageLocal(item.Page, doc);
+        int corner = IsResizingStamp ? _resizeCorner : HitTestStampHandle(item.Local, local, false);
+        if (_draggingStamp || (corner < 0 && item.Local.Contains(new Point(local.X, local.Y))))
+            return Microsoft.UI.Input.InputSystemCursorShape.SizeAll;
+        if (corner < 0) return null;
+        return ((corner + _rotation) & 1) == 0
+            ? Microsoft.UI.Input.InputSystemCursorShape.SizeNorthwestSoutheast
+            : Microsoft.UI.Input.InputSystemCursorShape.SizeNortheastSouthwest;
     }
 
     // ---------------------------------------------------------------- drawing

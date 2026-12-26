@@ -29,6 +29,20 @@
                 RegionsInvalidated="Canvas_RegionsInvalidated"
                 CreateResources="Canvas_CreateResources" />
         </ScrollViewer>
+        <Grid x:Name="Palm" Visibility="Collapsed" IsHitTestVisible="False"
+              HorizontalAlignment="Left" VerticalAlignment="Top" Width="26" Height="26">
+            <Grid.RenderTransform><TranslateTransform x:Name="PalmOffset" /></Grid.RenderTransform>
+            <Path x:Name="OpenHand" Fill="White" Stroke="Black" StrokeThickness="1.5" StrokeLineJoin="Round"
+                  Data="M7,14 L5,6 C4,3 8,2 9,5 L10,11 L10,3 C10,1 14,1 14,3 L14,11 L15,5 C16,2 19,3 19,6 L18,12 L20,9 C22,6 25,8 23,11 L21,18 Q20,21 18,22 L18,24 L10,24 L9,22 L2,14 C0,11 3,10 5,12 Z" />
+            <Path x:Name="ClosedHand" Fill="White" Stroke="Black" StrokeThickness="1.5" StrokeLineJoin="Round"
+                  Data="M6,12 L6,8 Q7,5 10,7 Q12,3 15,6 Q18,4 19,8 Q23,7 23,11 L22,16 Q21,19 19,20 L19,22 L10,22 L9,20 L3,14 Q2,10 6,12 L10,15 M10,7 L10,11 M15,6 L15,10 M19,8 L19,12" />
+        </Grid>
+        <Border x:Name="ToolBadge" Visibility="Collapsed" IsHitTestVisible="False"
+                HorizontalAlignment="Left" VerticalAlignment="Top" Background="#F8FFFFFF"
+                CornerRadius="5" Padding="3" BorderBrush="#90000000" BorderThickness="1">
+            <Border.RenderTransform><TranslateTransform x:Name="ToolOffset" /></Border.RenderTransform>
+            <FontIcon x:Name="ToolGlyph" FontSize="14" Foreground="Black" />
+        </Border>
         <!-- The native I-beam remains the hotspot. This badge scales with Windows. -->
         <Path x:Name="MarkerBadge" Visibility="Collapsed" IsHitTestVisible="False"
               HorizontalAlignment="Left" VerticalAlignment="Top"

@@ -1045,6 +1045,12 @@ public sealed partial class DocumentView : UserControl
         }
     }
 
+    private async void AppendBlank_Click(object sender, RoutedEventArgs e)
+        => await InsertBlankPageAsync(_thumbnails.Count);
+
+    private async void AppendPdf_Click(object sender, RoutedEventArgs e)
+        => await PickAndInsertPdfAsync(_thumbnails.Count);
+
     private void ThumbList_DragOver(object sender, DragEventArgs e)
     {
         if (e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
@@ -1062,7 +1068,7 @@ public sealed partial class DocumentView : UserControl
         }
         e.Handled = true;
 
-        int at = DropIndexFromPosition(e.GetPosition(ThumbList));
+        int at = ReferenceEquals(sender, ThumbList) ? DropIndexFromPosition(e.GetPosition(ThumbList)) : _thumbnails.Count;
         var items = await e.DataView.GetStorageItemsAsync();
         foreach (var item in items)
         {

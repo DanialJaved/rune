@@ -10,6 +10,30 @@ public static class ViewerGeometry
     public static double Extent(double resizing, double actual, double reported)
         => resizing > 0 ? resizing : actual > 0 ? actual : reported;
 
+    // Shared by the hover preview, drag preview and final insertion.
+    public static DipRect StampBox(DipRect page, double x, double y, double dx, double dy,
+        double width, double aspect, double threshold)
+    {
+        bool drag = Math.Max(Math.Abs(dx), Math.Abs(dy)) >= threshold;
+        if (drag)
+        {
+            // Small perpendicular wobbles must not flip the preview over the anchor.
+            if (Math.Abs(dx) < threshold) dx = 0;
+            if (Math.Abs(dy) < threshold) dy = 0;
+            // Project the pointer onto the aspect-locked diagonal in any direction.
+            width = Math.Max(16, (Math.Abs(dx) + aspect * Math.Abs(dy)) / (1 + aspect * aspect));
+            double roomX = dx < 0 ? x - page.X : page.Right - x;
+            double roomY = dy < 0 ? y - page.Y : page.Bottom - y;
+            width = Math.Min(width, Math.Max(16, Math.Min(roomX, roomY / aspect)));
+        }
+        width = Math.Min(width, Math.Min(page.Width, page.Height / aspect));
+        double height = width * aspect;
+        if (drag && dx < 0) x -= width;
+        if (drag && dy < 0) y -= height;
+        return new DipRect(Math.Max(page.X, Math.Min(x, page.Right - width)),
+            Math.Max(page.Y, Math.Min(y, page.Bottom - height)), width, height);
+    }
+
     public enum HighlightSide { Top, Bottom, Left, Right }
 
     // Work in the same canvas DIPs as the marked lines, including scroll offsets.

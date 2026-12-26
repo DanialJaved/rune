@@ -36,6 +36,20 @@
                     Drop="ThumbList_Drop"
                     RightTapped="ThumbList_RightTapped"
                     KeyDown="ThumbList_KeyDown">
+                    <ListView.Footer>
+                        <StackPanel Margin="8,10,8,16" Spacing="6" AllowDrop="True"
+                                    DragOver="ThumbList_DragOver" Drop="ThumbList_Drop" Background="Transparent">
+                            <Button HorizontalAlignment="Stretch" Click="AppendBlank_Click"
+                                    AutomationProperties.Name="Add blank page at end">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <SymbolIcon Symbol="Add" />
+                                    <TextBlock Text="Add blank page" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Content="Add PDF or drop PDFs here" HorizontalAlignment="Stretch"
+                                    Click="AppendPdf_Click" AutomationProperties.Name="Append PDF files" />
+                        </StackPanel>
+                    </ListView.Footer>
                     <ListView.ItemsPanel>
                         <!-- Realize one extra viewport divided across both sides. -->
                         <ItemsPanelTemplate><ItemsStackPanel CacheLength="1" /></ItemsPanelTemplate>

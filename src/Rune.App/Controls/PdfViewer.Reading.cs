@@ -20,8 +20,7 @@ public sealed partial class PdfViewer
         _hand = hand;
         ClearPendingStamp();
         ActiveTool = AnnotationTool.None;
-        _pointerOverLink = false;
-        ProtectedCursor = InputSystemCursor.Create(CursorFor(ActiveTool));
+        ResetCursor();
     }
 
     private bool StartPan(PointerRoutedEventArgs e, Point documentPoint)
@@ -33,6 +32,7 @@ public sealed partial class PdfViewer
         _pan = (e.Pointer.PointerId, e.GetCurrentPoint(Scroller).Position,
             Scroller.HorizontalOffset, Scroller.VerticalOffset, HitTestLink(documentPoint));
         _moved = false;
+        UpdatePointer(e);
         if (HasSelection)
         {
             ClearSelectionState();

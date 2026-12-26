@@ -107,21 +107,14 @@ public sealed partial class MainWindow
         // ---- Signature has its own panel entirely ----
         if (tool == AnnotationTool.Signature)
         {
+            root.Width = 270;
             root.Children.Add(new TextBlock { Text = "Signature", Style = caption });
 
             // Saved signatures are filled in asynchronously (decoding PNGs) but
             // the panel itself is built once, so keep a container to refill.
             var list = new StackPanel { Spacing = 6 };
-            root.Children.Add(list);
+            var saved = new ScrollViewer { Content = list, MaxHeight = 160 };
             _signatureList = list;
-
-            root.Children.Add(new TextBlock
-            {
-                Text = "Click to place at the last size, or drag to draw the box. "
-                     + "Ctrl+wheel resizes it before you drop it.",
-                Style = secondary,
-                TextWrapping = TextWrapping.Wrap,
-            });
 
             // "Draw new" since v0.5.0, but the dialog behind it now draws, types
             // or imports, so the button should not name only one of the three.
@@ -150,6 +143,7 @@ public sealed partial class MainWindow
                 await ShowSignatureDialogAsync(startWithImport: true);
             };
             root.Children.Add(import);
+            root.Children.Add(saved);
 
             panel.Flyout.Content = root;
             panel.Flyout.Placement = FlyoutPlacementMode.Bottom;
@@ -360,7 +354,8 @@ public sealed partial class MainWindow
         viewer.SetMarkupStyle(ParseMarkupKind(markup.Markup), markup.Color, markup.Opacity);
     }
 
-    private readonly SignatureStore _signatures = new();
+    private readonly SignatureStore _signatures = new(
+        StateDirOverride is null ? null : System.IO.Path.Combine(StateDirOverride, "signatures"));
     private StackPanel? _signatureList;
 
     /// <summary>Opens the capture pad; a saved signature is armed immediately.</summary>
@@ -397,7 +392,7 @@ public sealed partial class MainWindow
         {
             Title = "Add a signature",
             Content = pad,
-            PrimaryButtonText = "Save",
+            PrimaryButtonText = "Save and place",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
         };
@@ -485,10 +480,16 @@ public sealed partial class MainWindow
             };
             var pick = new Button
             {
-                Content = preview,
+                Content = new Border
+                {
+                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.White),
+                    Child = preview,
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(6, 2, 6, 2),
+                },
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Left,
-                Padding = new Thickness(8, 4, 8, 4),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(4),
             };
             AutomationProperties.SetName(pick, "Use this signature");
             ToolTipService.SetToolTip(pick, "Use this signature");
@@ -514,15 +515,13 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>Arms a signature on every open tab so switching tabs keeps it.</summary>
+    /// <summary>Keep the chosen signature local to this tab.</summary>
     private void ArmSignature(byte[] bgra, int width, int height)
     {
+        if (_activeViewer is not { } viewer) return;
+        viewer.SetPendingStamp(bgra, width, height, "signature");
+        viewer.PendingWidthPt = _state.Settings.SignatureWidthPt;
         SetActiveTool(AnnotationTool.Signature);
-        foreach (var view in AllDocumentViews())
-        {
-            view.Viewer.SetPendingStamp(bgra, width, height, "signature");
-            view.Viewer.PendingWidthPt = _state.Settings.SignatureWidthPt;
-        }
     }
 
     /// <summary>
@@ -571,19 +570,13 @@ public sealed partial class MainWindow
         ArmImage(image.Bgra, image.Width, image.Height);
     }
 
-    /// <summary>Arms a picture on every open tab, at a width that suits it.</summary>
+    /// <summary>Arm only the active tab and size the picture for its viewport.</summary>
     private void ArmImage(byte[] bgra, int width, int height)
     {
+        if (_activeViewer is not { } viewer) return;
+        viewer.SetPendingStamp(bgra, width, height, "image");
+        viewer.PendingWidthPt = viewer.PictureWidthPt(width, height, _state.Settings.ImageWidthPt);
         SetActiveTool(AnnotationTool.Image);
-        foreach (var view in AllDocumentViews())
-        {
-            view.Viewer.SetPendingStamp(bgra, width, height, "image");
-            // Nothing chosen yet means size it from the picture rather than from
-            // a number a signature happened to leave behind.
-            view.Viewer.PendingWidthPt = _state.Settings.ImageWidthPt > 0
-                ? _state.Settings.ImageWidthPt
-                : view.Viewer.NaturalWidthPt(width);
-        }
     }
 
     private static Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap ToBitmapSource(SavedSignature signature)

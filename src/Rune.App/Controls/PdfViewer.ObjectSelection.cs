@@ -144,16 +144,14 @@ public sealed partial class PdfViewer
 
         // Dragging the current selection takes priority: no round-trip, and it
         // keeps the grab responsive on the very first move.
-        if (_selected is { } selected)
+        if (_selected is { } selected && _layout.ContainsPage(selected.Page))
         {
-            int page = _layout.PageAt(docPoint.X, docPoint.Y);
+            int page = selected.Page;
             var local = ToPageLocal(page, docPoint);
 
             // Handles are checked before the body: they overlap the corners, and
             // a press there means resize, not move.
-            int corner = page == selected.Page
-                ? HitTestStampHandle(selected.Local, local, touch)
-                : -1;
+            int corner = HitTestStampHandle(selected.Local, local, touch);
             if (corner >= 0)
             {
                 _resizeCorner = corner;
@@ -177,7 +175,7 @@ public sealed partial class PdfViewer
             var body = new Rect(
                 selected.Local.X - slop, selected.Local.Y - slop,
                 selected.Local.Width + (slop * 2), selected.Local.Height + (slop * 2));
-            if (page == selected.Page && body.Contains(new Point(local.X, local.Y)))
+            if (body.Contains(new Point(local.X, local.Y)))
             {
                 _draggingStamp = true;
                 _dragBefore = selected.Local;
@@ -312,18 +310,20 @@ public sealed partial class PdfViewer
         }
         else
         {
-            // Width drives; height follows the original aspect, then whichever
-            // of the two runs out of room first pulls the other back.
-            height = Math.Min(width / Math.Max(1e-6, _resizeAspect), roomY);
-            width = height * _resizeAspect;
+            double ratio = _resizeAspect;
+            double dy = Math.Abs(local.Y - _resizeAnchor.Y);
+            double projected = (width * ratio + dy) / (ratio * ratio + 1);
+            height = Math.Min(Math.Max(MinStampPt / Math.Min(1, ratio), projected), Math.Min(roomY, roomX / ratio));
+            width = height * ratio;
+            if (width <= 0 || height <= 0) return;
         }
 
-        width = Math.Max(MinStampPt, width);
-        height = Math.Max(MinStampPt, height);
+        if (isText)
+        {
+            width = Math.Max(MinStampPt, width);
+            height = Math.Max(MinStampPt, height);
+        }
 
-        // The rect grows away from the anchor, in whichever direction the
-        // pointer went. A text box grows only sideways, so its top edge stays
-        // where it was rather than chasing the pointer up the page.
         double x = local.X >= _resizeAnchor.X ? _resizeAnchor.X : _resizeAnchor.X - width;
         double y = isText
             ? selected.Local.Y
@@ -539,7 +539,7 @@ public sealed partial class PdfViewer
     /// </summary>
     private void DrawStampSelection(CanvasDrawingSession session)
     {
-        if (_selected is not { } selected || _layout is null)
+        if (_selected is not { } selected || _layout is null || !_layout.ContainsPage(selected.Page))
         {
             return;
         }

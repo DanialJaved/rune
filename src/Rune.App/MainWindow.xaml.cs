@@ -785,7 +785,17 @@ public sealed partial class MainWindow : Window
     private void PenToolButton_Click(object sender, RoutedEventArgs e) => ToolButton_Click(AnnotationTool.Pen);
     private void HighlighterToolButton_Click(object sender, RoutedEventArgs e) => ToolButton_Click(AnnotationTool.Highlighter);
     private void NoteToolButton_Click(object sender, RoutedEventArgs e) => ToolButton_Click(AnnotationTool.Note);
-    private void SignToolButton_Click(object sender, RoutedEventArgs e) => ToolButton_Click(AnnotationTool.Signature);
+    private void SignToolButton_Click(object sender, RoutedEventArgs e)
+    {
+        // Browsing or dismissing the menu must never arm an empty placement tool.
+        if (_activeViewer is not { } viewer) return;
+        if (viewer.ActiveTool == AnnotationTool.Signature)
+        {
+            SetActiveTool(AnnotationTool.None);
+        }
+        SyncToolButtons(viewer.ActiveTool);
+        ShowToolOptions(AnnotationTool.Signature);
+    }
 
     /// <summary>
     /// The picture button runs the picker rather than arming an empty tool:

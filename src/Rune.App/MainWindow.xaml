@@ -240,7 +240,7 @@
                     Style="{StaticResource IconToggleButtonStyle}"
                     Click="ImageToolButton_Click"
                     IsEnabled="False"
-                    AutomationProperties.Name="Picture" ToolTipService.ToolTip="Insert a picture (Ctrl+wheel to resize)">
+                    AutomationProperties.Name="Picture" ToolTipService.ToolTip="Choose a picture, then click to place or drag to size">
                     <FontIcon Glyph="&#xEB9F;" FontSize="{StaticResource IconGlyphSize}" />
                 </ToggleButton>
                 <ToggleButton
@@ -248,7 +248,7 @@
                     Style="{StaticResource IconToggleButtonStyle}"
                     Click="SignToolButton_Click"
                     IsEnabled="False"
-                    AutomationProperties.Name="Sign" ToolTipService.ToolTip="Place a signature">
+                    AutomationProperties.Name="Sign" ToolTipService.ToolTip="Draw, type, import or choose a signature">
                     <FontIcon Glyph="&#xEE56;" FontSize="{StaticResource IconGlyphSize}" />
                 </ToggleButton>
                 <ToggleButton
