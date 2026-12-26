@@ -29,6 +29,7 @@ public sealed partial class DocumentView : UserControl
     private bool _closed;
     private bool _syncingSelection;
 
+    internal MainWindow Owner { get; set; } = null!;
     public string FilePath { get; }
     public string DisplayName => Path.GetFileName(FilePath);
     public PdfViewer Viewer => ViewerControl;
@@ -1181,7 +1182,7 @@ public sealed partial class DocumentView : UserControl
     private async Task PickAndInsertPdfAsync(int atIndex)
     {
         var picked = await Rune.Services.FilePickerHost.PickOpenAsync(
-            WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!), ".pdf");
+            WinRT.Interop.WindowNative.GetWindowHandle(Owner), ".pdf");
         if (picked.Failed)
         {
             PageOpFailed?.Invoke(this, Rune.Services.FilePickerHost.FailureMessage);

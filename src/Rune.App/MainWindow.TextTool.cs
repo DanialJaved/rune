@@ -70,16 +70,22 @@ public sealed partial class MainWindow
         viewer.TextEditingChanged += Viewer_TextEditingChanged;
         // Placing a box is a one-shot action, like a sticky note: the tool drops
         // after it commits rather than arming the next click as another box.
-        viewer.TextCommitted += (_, _) =>
-        {
-            if (viewer.ActiveTool != AnnotationTool.Text) return;
-            if (viewer == _activeViewer) SetActiveTool(AnnotationTool.None);
-            else viewer.ActiveTool = AnnotationTool.None;
-        };
+        viewer.TextCommitted += Viewer_TextCommitted;
     }
 
-    private void DetachTextTool(PdfViewer viewer) =>
+    private void Viewer_TextCommitted(object? sender, EventArgs e)
+    {
+        if (sender is not PdfViewer viewer) return;
+        if (viewer.ActiveTool != AnnotationTool.Text) return;
+        if (viewer == _activeViewer) SetActiveTool(AnnotationTool.None);
+        else viewer.ActiveTool = AnnotationTool.None;
+    }
+
+    private void DetachTextTool(PdfViewer viewer)
+    {
+        viewer.TextCommitted -= Viewer_TextCommitted;
         viewer.TextEditingChanged -= Viewer_TextEditingChanged;
+    }
 
     private void Viewer_TextEditingChanged(object? sender, bool editing)
     {

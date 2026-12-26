@@ -41,7 +41,9 @@ public sealed partial class MainWindow : Window
     private ShareService? _shareService;
     private DateTime _lastGPress = DateTime.MinValue; // vim "gg" sequence
 
-    public MainWindow()
+    public MainWindow() : this(null) { }
+
+    private MainWindow(AppState? sharedState)
     {
         InitializeComponent();
 
@@ -51,7 +53,12 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TitleBarDragArea);
         SizeChanged += (_, _) => UpdateCaptionClearance();
 
-        _state = _store.Load();
+        _state = sharedState ?? _store.Load();
+        WindowsById.Add(AppWindow.Id, this);
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState != WindowActivationState.Deactivated) App.MainWindow = this;
+        };
         TipLink.NavigateUri = SupportUri;
         TipLink.Click += (_, _) => SupportReminder.IsOpen = false;
         ApplyTheme(_state.Settings.Theme);
@@ -77,7 +84,8 @@ public sealed partial class MainWindow : Window
         Tabs.AddHandler(UIElement.PointerPressedEvent,
             new PointerEventHandler(Tabs_PointerPressed), handledEventsToo: true);
 
-        Activated += MainWindow_FirstActivated;
+        if (sharedState is null) Activated += MainWindow_FirstActivated;
+        else _startupComplete = true;
         Closed += MainWindow_Closed;
         AppWindow.Closing += AppWindow_Closing;
         VisibilityChanged += (_, _) => UpdateReadingPower();
@@ -274,6 +282,8 @@ public sealed partial class MainWindow : Window
     private void MainWindow_Closed(object sender, WindowEventArgs e)
     {
         _closed = true;
+        WindowsById.Remove(AppWindow.Id);
+        if (App.MainWindow == this) App.MainWindow = WindowsById.Values.FirstOrDefault();
         _searchCts?.Cancel();
         _presentationPower.Dispose();
         // Persist each open document's position, then the session itself.
@@ -287,6 +297,7 @@ public sealed partial class MainWindow : Window
                 view.Close();
             }
         }
+        foreach (var other in WindowsById.Values) openPaths.AddRange(other.AllDocumentViews().Select(v => v.FilePath));
         _state.Session = new SessionState
         {
             OpenPaths = openPaths,
@@ -314,19 +325,100 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- tabs
 
-    private void AddTab(string path, RecentFile? restore, bool select)
+    private static readonly Dictionary<WindowId, MainWindow> WindowsById = [];
+
+    private void BindView(DocumentView view)
     {
-        var view = new DocumentView(path);
-        _pendingRestore[view] = restore;
-        view.OpenSidebarOnLoad = _state.Settings.SidebarOpenByDefault;
-        view.Viewer.SetReadingTool(_state.Settings.UseHandToolByDefault);
+        view.Owner = this;
         view.Viewer.LinkActivated += Viewer_LinkActivated;
-        view.Viewer.NightMode = _state.Settings.NightMode;
-        SeedToolStyles(view.Viewer);
-        view.Viewer.DocumentEdited += (_, _) => UpdateDirtyIndicator(view);
+        view.Viewer.NoteRequested += Viewer_NoteRequested;
+        view.Viewer.FormAppearanceRequested += Viewer_FormAppearanceRequested;
+        AttachTextTool(view.Viewer);
+    }
+
+    private void UnbindView(DocumentView view)
+    {
+        view.Viewer.LinkActivated -= Viewer_LinkActivated;
+        view.Viewer.NoteRequested -= Viewer_NoteRequested;
+        view.Viewer.FormAppearanceRequested -= Viewer_FormAppearanceRequested;
+        DetachTextTool(view.Viewer);
+    }
+
+    // Native tear-out requests and activates a provisional window even on
+    // click. Use ordinary drag/drop so only a completed drop creates one.
+    private const string DraggedTab = "Rune.DocumentTab";
+
+    private void StartTabDrag(TabView sender, TabViewTabDragStartingEventArgs args)
+    {
+        args.Data.Properties.Add(DraggedTab, args.Tab);
+        args.Data.RequestedOperation = DataPackageOperation.Move;
+    }
+
+    private void DetachDroppedTab(TabView sender, TabViewTabDroppedOutsideEventArgs args)
+    {
+        if (_closed || args.Tab is not { Tag: DocumentView view } tab ||
+            view.Owner != this || !Tabs.TabItems.Contains(tab)) return;
+
+        var window = new MainWindow(_state);
+        string icon = Path.Combine(AppContext.BaseDirectory, "Assets", "rune.ico");
+        if (File.Exists(icon)) window.AppWindow.SetIcon(icon);
+        window.TakeTab(tab, 0);
+        window.Activate();
+    }
+
+    private TabViewItem? IncomingTab(DragEventArgs args) =>
+        args.DataView.Properties.TryGetValue(DraggedTab, out var item) &&
+        item is TabViewItem { Tag: DocumentView view } tab && view.Owner != this &&
+        !view.Owner._closed && view.Owner.Tabs.TabItems.Contains(tab) ? tab : null;
+
+    private void AllowTabDrop(object sender, DragEventArgs args)
+    {
+        if (IncomingTab(args) == null) return;
+        args.AcceptedOperation = DataPackageOperation.Move;
+        args.Handled = true;
+    }
+
+    private void ReceiveTab(object sender, DragEventArgs args)
+    {
+        if (IncomingTab(args) is not { } tab) return;
+        int index = 0;
+        foreach (var target in Tabs.TabItems.OfType<TabViewItem>())
+        {
+            if (args.GetPosition(target).X < target.ActualWidth / 2) break;
+            index++;
+        }
+        args.AcceptedOperation = DataPackageOperation.Move;
+        args.Handled = true;
+        TakeTab(tab, index);
+    }
+
+    private void TakeTab(TabViewItem tab, int index)
+    {
+        if (tab.Tag is not DocumentView view || view.Owner == this) return;
+        var source = view.Owner;
+        // Transfer the live view so edits, undo history and scroll state travel together.
+        source.UnbindView(view);
+        if (source._pendingRestore.Remove(view, out var restore)) _pendingRestore[view] = restore;
+        if (ReferenceEquals(source.DocHost.Content, view)) source.DocHost.Content = null;
+        source.Tabs.TabItems.Remove(tab);
+        BindView(view);
+        Tabs.TabItems.Insert(Math.Clamp(index, 0, Tabs.TabItems.Count), tab);
+        Tabs.SelectedItem = tab;
+        if (source.Tabs.TabItems.Count == 0)
+        {
+            source.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!source._closed && source.Tabs.TabItems.Count == 0) source.Close();
+            });
+        }
+    }
+
+    private static void ConnectViewEvents(DocumentView view)
+    {
+        view.Viewer.DocumentEdited += (_, _) => view.Owner.UpdateDirtyIndicator(view);
         view.Viewer.ActiveToolChanged += (_, tool) =>
         {
-            if (view == CurrentView) SyncToolButtons(tool);
+            if (view == view.Owner.CurrentView) view.Owner.SyncToolButtons(tool);
         };
         view.Viewer.StampPlaced += (_, widthPt) =>
         {
@@ -334,36 +426,46 @@ public sealed partial class MainWindow : Window
             // shell is what armed it, so the viewer does not need to know.
             if (view.Viewer.ActiveTool == AnnotationTool.Image)
             {
-                _state.Settings.ImageWidthPt = widthPt;
+                view.Owner._state.Settings.ImageWidthPt = widthPt;
             }
             else
             {
-                _state.Settings.SignatureWidthPt = widthPt;
+                view.Owner._state.Settings.SignatureWidthPt = widthPt;
             }
-            _store.Save(_state);
+            view.Owner._store.Save(view.Owner._state);
         };
-        view.SignaturesRead += (_, _) => UpdateToolbarForActive();
-        view.Viewer.NoteRequested += Viewer_NoteRequested;
-        view.Viewer.FormAppearanceRequested += Viewer_FormAppearanceRequested;
-        AttachTextTool(view.Viewer);
-        view.BookmarksChanged += (_, _) => PersistBookmarks(view);
+        view.SignaturesRead += (_, _) => view.Owner.UpdateToolbarForActive();
+        view.BookmarksChanged += (_, _) => view.Owner.PersistBookmarks(view);
         view.PagesEdited += (_, _) =>
         {
-            UpdateDirtyIndicator(view);
-            if (view == CurrentView)
+            view.Owner.UpdateDirtyIndicator(view);
+            if (view == view.Owner.CurrentView)
             {
-                UpdateToolbarForActive(); // page count / current page changed
+                view.Owner.UpdateToolbarForActive(); // page count / current page changed
             }
         };
         view.PageOpFailed += (_, message) => view.ShowNotice(view.DisplayName, message, InfoBarSeverity.Error);
-        view.ExtractRequested += (_, _) => _ = ExtractPagesAsync(view);
+        view.ExtractRequested += (_, _) => _ = view.Owner.ExtractPagesAsync(view);
         view.UndoStateChanged += (_, _) =>
         {
-            if (view == CurrentView)
+            if (view == view.Owner.CurrentView)
             {
-                UpdateUndoMenu();
+                view.Owner.UpdateUndoMenu();
             }
         };
+
+    }
+
+    private void AddTab(string path, RecentFile? restore, bool select)
+    {
+        var view = new DocumentView(path);
+        _pendingRestore[view] = restore;
+        view.OpenSidebarOnLoad = _state.Settings.SidebarOpenByDefault;
+        view.Viewer.SetReadingTool(_state.Settings.UseHandToolByDefault);
+        view.Viewer.NightMode = _state.Settings.NightMode;
+        SeedToolStyles(view.Viewer);
+        BindView(view);
+        ConnectViewEvents(view);
 
         // Tabs are strip-only (they live in the title bar); the view itself
         // is swapped into DocHost on selection. Tag carries the association.
@@ -541,10 +643,7 @@ public sealed partial class MainWindow : Window
             _closedTabs.RemoveAll(path => string.Equals(path, view.FilePath, StringComparison.OrdinalIgnoreCase));
             _closedTabs.Add(view.FilePath);
             if (_closedTabs.Count > 20) _closedTabs.RemoveAt(0);
-            view.Viewer.LinkActivated -= Viewer_LinkActivated;
-            view.Viewer.NoteRequested -= Viewer_NoteRequested;
-            view.Viewer.FormAppearanceRequested -= Viewer_FormAppearanceRequested;
-            DetachTextTool(view.Viewer);
+            UnbindView(view);
             view.Close();
             _pendingRestore.Remove(view);
         }
@@ -1261,7 +1360,7 @@ public sealed partial class MainWindow : Window
     }
 
     private bool IsOpenDestination(string path) =>
-        AllDocumentViews().Any(v => StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(v.FilePath), Path.GetFullPath(path)));
+        WindowsById.Values.SelectMany(window => window.AllDocumentViews()).Any(v => StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(v.FilePath), Path.GetFullPath(path)));
 
     private async Task SaveAsActiveAsync()
     {
