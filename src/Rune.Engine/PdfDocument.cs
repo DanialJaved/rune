@@ -53,14 +53,22 @@ public sealed partial class PdfDocument : IDisposable
         var fileAccess = new FileAccessAdapter(path);
         lock (PdfiumLibrary.Lock)
         {
-            IntPtr handle = PdfiumNative.LoadCustomDocument(fileAccess, password);
-            if (handle == IntPtr.Zero)
+            IntPtr handle = IntPtr.Zero;
+            try
             {
-                var error = PdfiumNative.LastError();
-                fileAccess.Dispose();
-                throw error;
+                handle = PdfiumNative.LoadCustomDocument(fileAccess, password);
+                if (handle == IntPtr.Zero) throw PdfiumNative.LastError();
+                // PDFium accepts an empty page tree, but navigation requires a first page.
+                if (PdfiumNative.GetPageCount(handle) <= 0)
+                    throw new PdfiumException("This PDF contains no pages.", 0);
+                return new PdfDocument(path, fileAccess, handle);
             }
-            return new PdfDocument(path, fileAccess, handle);
+            catch
+            {
+                if (handle != IntPtr.Zero) PdfiumNative.CloseDocument(handle);
+                fileAccess.Dispose();
+                throw;
+            }
         }
     }
 
