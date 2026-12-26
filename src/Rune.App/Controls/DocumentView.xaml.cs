@@ -257,6 +257,7 @@ public sealed partial class DocumentView : UserControl
         var layoutMode = Viewer.LayoutMode;
         var paged = Viewer.Paged;
         int readingPage = Viewer.CurrentPage;
+        var selectedPages = SelectedPageIndices();
 
         Viewer.SetDocument(null);
         await RunPdfAsync(PdfWorkPriority.Interactive, document.Dispose); // takes the PDFium lock — keep it off the UI thread
@@ -283,6 +284,22 @@ public sealed partial class DocumentView : UserControl
             {
                 Viewer.SetDocument(reopened, (zoom, rotation, fraction, layoutMode, readingPage, paged));
                 PopulateThumbnails(reopened);
+                // Replacing ItemsSource drops both the current-page ring and
+                // the selection used by Extract, Copy and Delete.
+                SyncThumbnailSelection(readingPage);
+                if (selectedPages.Count > 1)
+                {
+                    _syncingSelection = true;
+                    try
+                    {
+                        ThumbList.SelectedItems.Clear();
+                        foreach (int index in selectedPages)
+                        {
+                            if (index < _thumbnails.Count) ThumbList.SelectedItems.Add(_thumbnails[index]);
+                        }
+                    }
+                    finally { _syncingSelection = false; }
+                }
                 _ = PopulateOutlineAsync(reopened);
             }
         }
