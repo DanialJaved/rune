@@ -66,6 +66,10 @@ namespace Rune
                 await Task.Delay(100);
                 if (i % 20 == 0) await SampleAsync($"opened-{i}");
             }
+            GC.Collect();
+            await Task.Run(GC.WaitForPendingFinalizers);
+            GC.Collect();
+            await SampleAsync("collected");
         }
 
         private async Task MeasureAsync(string dir)

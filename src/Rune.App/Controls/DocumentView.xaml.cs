@@ -221,7 +221,11 @@ public sealed partial class DocumentView : UserControl
     {
         _closed = true;
         ClearUndoHistory();
-        Viewer.SetDocument(null);
+        Viewer.CloseViewer();
+        ThumbList.ItemsSource = null;
+        _currentThumbnail = null;
+        _thumbnails = [];
+        _spareThumbnails.Clear();
         var document = _document;
         _document = null;
         if (document is not null)

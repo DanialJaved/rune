@@ -307,12 +307,7 @@ public sealed partial class PdfViewer : UserControl
         _desiredTimer = _dispatcher.CreateTimer();
         _desiredTimer.Interval = TimeSpan.FromMilliseconds(50);
         _desiredTimer.IsRepeating = false;
-        _desiredTimer.Tick += (_, _) =>
-        {
-            UpdateDesiredTiles();
-            UpdateCurrentPage();
-            PrefetchVisiblePageData();
-        };
+        _desiredTimer.Tick += DesiredTimer_Tick;
 
         Canvas.PointerMoved += Canvas_PointerMoved;
         Canvas.PointerExited += Canvas_PointerExited;
@@ -448,6 +443,28 @@ public sealed partial class PdfViewer : UserControl
     }
 
     // ---------------------------------------------------------------- document
+
+    private void DesiredTimer_Tick(DispatcherQueueTimer sender, object args)
+    {
+        UpdateDesiredTiles();
+        UpdateCurrentPage();
+        PrefetchVisiblePageData();
+    }
+
+    // A tab switch also raises Unloaded. Break the Win2D reference cycle
+    // only when the tab is permanently closed, never on a temporary detach.
+    internal void CloseViewer()
+    {
+        SetDocument(null);
+        _desiredTimer.Stop();
+        _desiredTimer.Tick -= DesiredTimer_Tick;
+        _holdTimer?.Stop();
+        _schedulerStopped = true;
+        _scheduler.Dispose();
+        Canvas.RegionsInvalidated -= Canvas_RegionsInvalidated;
+        Canvas.CreateResources -= Canvas_CreateResources;
+        Canvas.RemoveFromVisualTree();
+    }
 
     /// <summary>Shows a document (ownership stays with the caller) or clears the view.</summary>
     public void SetDocument(PdfDocument? document,
