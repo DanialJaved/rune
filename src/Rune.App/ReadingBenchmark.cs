@@ -35,9 +35,47 @@ namespace Rune
             finally { Close(); }
         }
 
+        private async Task MeasureTabLifetimeAsync(string dir)
+        {
+            using var process = Process.GetCurrentProcess();
+            using var log = new StreamWriter(Path.Combine(dir, "lifetime.csv")) { AutoFlush = true };
+            log.WriteLine("phase,windows,tabs,threads,handles,privateMiB,managedMiB");
+            async Task SampleAsync(string phase)
+            {
+                await Task.Delay(750);
+                process.Refresh();
+                log.WriteLine($"{phase},{WindowsById.Count},{Tabs.TabItems.Count},{process.Threads.Count}," +
+                    $"{process.HandleCount},{process.PrivateMemorySize64 >> 20},{GC.GetTotalMemory(false) >> 20}");
+            }
+
+            await LoadDocumentAsync(Path.Combine(dir, "hello.pdf"), initialPage: 1);
+            await SampleAsync("start");
+            for (int batch = 1; batch <= 4; batch++)
+            {
+                // Restored background tabs can be closed before their first Loaded event.
+                for (int i = 0; i < 10; i++) AddTab(Path.Combine(dir, $"unused{i}.pdf"), null, false);
+                while (Tabs.TabItems.Count > 1) CloseTab((TabViewItem)Tabs.TabItems[1]);
+                await SampleAsync($"lazy-{batch * 10}");
+            }
+
+            for (int i = 1; i <= 100; i++)
+            {
+                await LoadDocumentAsync(Path.Combine(dir, "book1.pdf"), initialPage: 1);
+                await Task.Delay(150);
+                CloseTab((TabViewItem)Tabs.TabItems[1]);
+                await Task.Delay(100);
+                if (i % 20 == 0) await SampleAsync($"opened-{i}");
+            }
+        }
+
         private async Task MeasureAsync(string dir)
         {
             using var process = Process.GetCurrentProcess();
+            if (File.Exists(Path.Combine(dir, "lifetime.bench")))
+            {
+                await MeasureTabLifetimeAsync(dir);
+                return;
+            }
             using var output = new StreamWriter(Path.Combine(dir, "metrics.csv")) { AutoFlush = true };
             output.WriteLine("phase,privateMiB,workingMiB,cpuMs,firstTileMs,tileMiB,thumbnails,managedMiB,gcCommittedMiB,renders,previews,draws");
             void Sample(string phase, long latency = 0)

@@ -43,7 +43,7 @@ public interface IPdfWorkQueue
 public sealed class RenderScheduler : IDisposable, IPdfWorkQueue
 {
     private readonly object _gate = new();
-    private readonly Thread _thread;
+    private Thread? _thread;
     private readonly Action<TileRequest, PageBitmap> _onRendered;
 
     private PdfDocument? _document;
@@ -60,6 +60,13 @@ public sealed class RenderScheduler : IDisposable, IPdfWorkQueue
     public RenderScheduler(Action<TileRequest, PageBitmap> onRendered)
     {
         _onRendered = onRendered;
+    }
+
+    // Restored tabs may never enter the visual tree, so they never get
+    // Unloaded. An idle thread would keep the entire viewer alive.
+    private void StartWorkerLocked()
+    {
+        if (_thread is not null) return;
         _thread = new Thread(RenderLoop)
         {
             Name = "Rune.RenderThread",
@@ -90,6 +97,8 @@ public sealed class RenderScheduler : IDisposable, IPdfWorkQueue
     {
         lock (_gate)
         {
+            if (_stopping) return;
+            if (requests.Count > 0 && _document is not null) StartWorkerLocked();
             _desired = requests;
             Monitor.Pulse(_gate);
         }
@@ -131,6 +140,7 @@ public sealed class RenderScheduler : IDisposable, IPdfWorkQueue
                 tcs.TrySetCanceled();
                 return tcs.Task;
             }
+            StartWorkerLocked();
             _ops[(int)priority].Enqueue(op);
             Monitor.Pulse(_gate);
         }
@@ -251,6 +261,6 @@ public sealed class RenderScheduler : IDisposable, IPdfWorkQueue
             Monitor.Pulse(_gate);
         }
         CancelAll(cancelled);
-        _thread.Join();
+        _thread?.Join();
     }
 }
