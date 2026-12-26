@@ -11,11 +11,24 @@ namespace Rune.Controls
         internal int LastDrawnPage = -1;
         internal long BenchmarkBytes => _tileBytes;
         internal bool HasTile(int page) => _tiles.Keys.Any(k => k.PageIndex == page && !k.IsPreview);
+
+        internal bool SelectFirstWord()
+        {
+            if (_layout is null || !_pageTexts.TryGetValue(0, out var page) || page is not { Count: > 0 }) return false;
+            var box = page.CharBoxes[0];
+            return SelectWordAt(ToDocumentPoint(0, box.X + box.Width / 2, box.Y + box.Height / 2));
+        }
     }
 
     public sealed partial class DocumentView
     {
         internal int ThumbnailCount => _thumbnails.Count(t => t.IsRendered);
+        internal bool HasNotice => Notice.OpenForCheck;
+    }
+
+    public sealed partial class NoticeHost
+    {
+        internal bool OpenForCheck => Bar.IsOpen;
     }
 }
 
@@ -58,10 +71,12 @@ namespace Rune
                 await SampleAsync($"lazy-{batch * 10}");
             }
 
+            var closed = new List<WeakReference>();
             for (int i = 1; i <= 100; i++)
             {
                 await LoadDocumentAsync(Path.Combine(dir, "book1.pdf"), initialPage: 1);
                 await Task.Delay(150);
+                closed.Add(new WeakReference(CurrentView!));
                 CloseTab((TabViewItem)Tabs.TabItems[1]);
                 await Task.Delay(100);
                 if (i % 20 == 0) await SampleAsync($"opened-{i}");
@@ -70,11 +85,70 @@ namespace Rune
             await Task.Run(GC.WaitForPendingFinalizers);
             GC.Collect();
             await SampleAsync("collected");
+            File.WriteAllText(Path.Combine(dir, "retained.txt"), closed.Count(reference => reference.IsAlive).ToString());
+        }
+
+        private async Task CheckReaderAsync(string dir)
+        {
+            using var log = new StreamWriter(Path.Combine(dir, "checks.txt")) { AutoFlush = true };
+            void Check(bool success, string description)
+            {
+                log.WriteLine($"{(success ? "PASS" : "FAIL")} {description}");
+                if (!success) throw new InvalidOperationException(description);
+            }
+            async Task WaitAsync(Func<bool> ready, string description)
+            {
+                var timer = Stopwatch.StartNew();
+                while (timer.ElapsedMilliseconds < 5000)
+                {
+                    if (ready()) return;
+                    await Task.Delay(25);
+                }
+                Check(false, description);
+            }
+
+            string copy = Path.Combine(dir, $"{Guid.NewGuid():N}.pdf");
+            File.Copy(Path.Combine(dir, "hello.pdf"), copy);
+            await LoadDocumentAsync(copy, initialPage: 1);
+            var view = CurrentView!;
+            var viewer = view.Viewer;
+            await WaitAsync(viewer.SelectFirstWord, "select a word");
+            Check(viewer.SelectedText == "Hello", "selection hit testing");
+            OpenOrActivate(Path.Combine(dir, "book1.pdf"));
+            var book = CurrentView!;
+            Tabs.SelectedIndex = 0;
+            await book.EnsureLoadedAsync(null);
+            Check(CurrentView == view && book.Viewer.PageCount == 1000, "switch during load");
+            Tabs.SelectedIndex = 1;
+            ShowFindBar();
+            FindBox.Text = "Page";
+            await WaitAsync(() => _searchHits.Count > 0, "start search");
+            for (int i = 0; i < 20; i++)
+            {
+                Tabs.SelectedIndex = i % 2;
+                await Task.Delay(25);
+            }
+            Check(_searchHits.Count == 0 && WindowsById.Count == 1, "switch during search");
+            await LoadDocumentAsync(Path.Combine(dir, "corrupt.pdf"), initialPage: 1);
+            Check(CurrentView!.HasNotice && !WindowNotice.OpenForCheck, "load error stays in its tab");
+            Tabs.SelectedIndex = 0;
+            await WaitAsync(() => viewer.HasTile(0), "return to valid PDF");
+            Check(!view.HasNotice && !WindowNotice.OpenForCheck, "no stale error");
+            viewer.AddNote(0, 100, 100, "Regression check");
+            await WaitAsync(() => view.IsDirty, "add note");
+            await view.SaveInPlaceAsync();
+            Check(!view.IsDirty && view.SelectedPageCount == 1, "save keeps thumbnail selection");
+            Check(await view.ExtractSelectedPagesAsync(Path.Combine(dir, $"{Guid.NewGuid():N}.pdf")), "extract after save");
         }
 
         private async Task MeasureAsync(string dir)
         {
             using var process = Process.GetCurrentProcess();
+            if (File.Exists(Path.Combine(dir, "reader.bench")))
+            {
+                await CheckReaderAsync(dir);
+                return;
+            }
             if (File.Exists(Path.Combine(dir, "lifetime.bench")))
             {
                 await MeasureTabLifetimeAsync(dir);
