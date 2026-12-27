@@ -362,6 +362,7 @@ public sealed partial class PdfViewer : UserControl
         ApplyViewerBackground();
         ActualThemeChanged += (_, _) =>
         {
+            if (Canvas is null) return;
             ApplyViewerBackground();
             Canvas.Invalidate();
         };
@@ -390,6 +391,7 @@ public sealed partial class PdfViewer : UserControl
         };
         Loaded += (_, _) =>
         {
+            if (Canvas is null) return;
             _displayRoot = XamlRoot;
             if (_displayRoot is not null)
             {
@@ -418,7 +420,7 @@ public sealed partial class PdfViewer : UserControl
     // Moving between monitors can change pixel density without changing DIP size.
     private void DisplayRoot_Changed(XamlRoot root, XamlRootChangedEventArgs? args)
     {
-        if (_lastDisplayScale == root.RasterizationScale) return;
+        if (Canvas is null || _lastDisplayScale == root.RasterizationScale) return;
         _lastDisplayScale = root.RasterizationScale;
         Canvas.Invalidate();
         RequestDesiredUpdate();
@@ -455,15 +457,32 @@ public sealed partial class PdfViewer : UserControl
     // only when the tab is permanently closed, never on a temporary detach.
     internal void CloseViewer()
     {
+        if (Canvas is null) return;
         SetDocument(null);
         _desiredTimer.Stop();
         _desiredTimer.Tick -= DesiredTimer_Tick;
         _holdTimer?.Stop();
         _schedulerStopped = true;
         _scheduler.Dispose();
+        Scroller.SizeChanged -= Scroller_SizeChanged;
+        Scroller.ViewChanged -= Scroller_ViewChanged;
         Canvas.RegionsInvalidated -= Canvas_RegionsInvalidated;
         Canvas.CreateResources -= Canvas_CreateResources;
         Canvas.RemoveFromVisualTree();
+        // Win2D still has a path back to this viewer through native events.
+        // Both the content slot and the generated XAML field own the canvas.
+        Scroller.Content = null;
+        Canvas = null!;
+
+        // Native cleanup can outlive the tab. Release the handlers that
+        // capture its DocumentView as soon as the viewer closes.
+        CurrentPageChanged = null;
+        RotationChanged = null;
+        NightModeChanged = null;
+        AnnotationEdited = null;
+        DocumentEdited = null;
+        ActiveToolChanged = null;
+        StampPlaced = null;
     }
 
     /// <summary>Shows a document (ownership stays with the caller) or clears the view.</summary>
@@ -2389,7 +2408,7 @@ public sealed partial class PdfViewer : UserControl
         }
         catch
         {
-            Canvas.Invalidate(); // stroke is lost (doc swapped/closed); clear the live line
+            Canvas?.Invalidate(); // The viewer may have closed while the stroke was queued.
             return;
         }
         if (_document != document)
@@ -2579,7 +2598,7 @@ public sealed partial class PdfViewer : UserControl
     {
         _searchByPage.Clear();
         _activeHit = null;
-        Canvas.Invalidate();
+        Canvas?.Invalidate(); // Selection can change after the old viewer closes.
     }
 
     /// <summary>Pointer position translated into document (layout) space, in DIPs.</summary>
