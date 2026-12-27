@@ -467,11 +467,13 @@ public sealed partial class MainWindow : Window
         BindView(view);
         ConnectViewEvents(view);
 
-        // Tabs are strip-only (they live in the title bar); the view itself
-        // is swapped into DocHost on selection. Tag carries the association.
+        // WinUI resolves a drag by matching Content when the item has no
+        // data context. Shared null content resolves to the first tab.
+        // Keep the actual viewer in DocHost and give each tab a distinct token.
         var tab = new TabViewItem
         {
             Header = view.DisplayName,
+            Content = new Grid { Visibility = Visibility.Collapsed },
             Tag = view,
             IconSource = new SymbolIconSource { Symbol = Symbol.Document },
         };
