@@ -72,20 +72,38 @@ namespace Rune
             }
 
             var closed = new List<WeakReference>();
-            for (int i = 1; i <= 100; i++)
+            // Opt in to a longer run to distinguish warm-up from steady growth.
+            // Preserve the original sampling schedule for lifetime.bench.
+            bool extended = File.Exists(Path.Combine(dir, "lifetime-long.bench"));
+            string retention = Path.Combine(dir, "retention.csv");
+            if (extended) File.WriteAllText(retention, $"cycles,closedViewsAlive,gcCommittedMiB{Environment.NewLine}");
+            int cycles = extended ? 800 : 100;
+            for (int i = 1; i <= cycles; i++)
             {
                 await LoadDocumentAsync(Path.Combine(dir, "book1.pdf"), initialPage: 1);
                 await Task.Delay(150);
                 closed.Add(new WeakReference(CurrentView!));
                 CloseTab((TabViewItem)Tabs.TabItems[1]);
                 await Task.Delay(100);
-                if (i % 20 == 0) await SampleAsync($"opened-{i}");
+                if (!extended && i % 20 == 0) await SampleAsync($"opened-{i}");
+                if (extended && i % 50 == 0)
+                {
+                    await CollectAsync();
+                    await SampleAsync($"collected-{i}");
+                    File.AppendAllText(retention,
+                        $"{i},{closed.Count(reference => reference.IsAlive)},{GC.GetGCMemoryInfo().TotalCommittedBytes >> 20}{Environment.NewLine}");
+                }
             }
-            GC.Collect();
-            await Task.Run(GC.WaitForPendingFinalizers);
-            GC.Collect();
+            await CollectAsync();
             await SampleAsync("collected");
             File.WriteAllText(Path.Combine(dir, "retained.txt"), closed.Count(reference => reference.IsAlive).ToString());
+
+            static async Task CollectAsync()
+            {
+                GC.Collect();
+                await Task.Run(GC.WaitForPendingFinalizers);
+                GC.Collect();
+            }
         }
 
         private async Task CheckReaderAsync(string dir)
