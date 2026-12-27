@@ -354,8 +354,16 @@ public sealed partial class MainWindow : Window
         args.Data.RequestedOperation = DataPackageOperation.Move;
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int key);
+
     private void DetachDroppedTab(TabView sender, TabViewTabDroppedOutsideEventArgs args)
     {
+        // WinUI raises TabDroppedOutside for every None result, including
+        // Escape. A cancelled mouse drag can complete before button release.
+        if (GetAsyncKeyState((int)VirtualKey.Escape) < 0 ||
+            GetAsyncKeyState((int)VirtualKey.LeftButton) < 0) return;
+
         if (_closed || args.Tab is not { Tag: DocumentView view } tab ||
             view.Owner != this || !Tabs.TabItems.Contains(tab)) return;
 
