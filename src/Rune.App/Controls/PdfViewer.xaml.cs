@@ -298,6 +298,13 @@ public sealed partial class PdfViewer : UserControl
         }
     }
 
+    // Repeatedly creating virtual surfaces can accumulate shared graphics
+    // handles. Keep at most one detached, unbound surface per UI thread.
+    [ThreadStatic] private static CanvasVirtualControl? _spareCanvas;
+    private CanvasVirtualControl Canvas;
+
+    private void Canvas_PointerEntered(object sender, PointerRoutedEventArgs e) => UpdatePointer(e);
+
     public PdfViewer()
     {
         InitializeComponent();
@@ -309,12 +316,24 @@ public sealed partial class PdfViewer : UserControl
         _desiredTimer.IsRepeating = false;
         _desiredTimer.Tick += DesiredTimer_Tick;
 
+        if (_spareCanvas is { IsLoaded: false } spare)
+        {
+            _spareCanvas = null;
+            Canvas = spare;
+        }
+        else
+        {
+            Canvas = new CanvasVirtualControl();
+        }
+        Canvas.RegionsInvalidated += Canvas_RegionsInvalidated;
+        Canvas.CreateResources += Canvas_CreateResources;
+        Scroller.Content = Canvas;
         Canvas.PointerMoved += Canvas_PointerMoved;
         Canvas.PointerExited += Canvas_PointerExited;
         Canvas.PointerPressed += Canvas_PointerPressed;
         Canvas.PointerReleased += Canvas_PointerReleased;
         Canvas.RightTapped += Canvas_RightTapped;
-        Canvas.PointerEntered += (_, e) => UpdatePointer(e);
+        Canvas.PointerEntered += Canvas_PointerEntered;
         ResetCursor();
 
         // A gesture the system takes away never raises PointerReleased. Touch
@@ -468,10 +487,22 @@ public sealed partial class PdfViewer : UserControl
         Scroller.ViewChanged -= Scroller_ViewChanged;
         Canvas.RegionsInvalidated -= Canvas_RegionsInvalidated;
         Canvas.CreateResources -= Canvas_CreateResources;
-        Canvas.RemoveFromVisualTree();
-        // Win2D still has a path back to this viewer through native events.
-        // Both the content slot and the generated XAML field own the canvas.
+        Canvas.PointerMoved -= Canvas_PointerMoved;
+        Canvas.PointerExited -= Canvas_PointerExited;
+        Canvas.PointerPressed -= Canvas_PointerPressed;
+        Canvas.PointerReleased -= Canvas_PointerReleased;
+        Canvas.RightTapped -= Canvas_RightTapped;
+        Canvas.PointerEntered -= Canvas_PointerEntered;
+        Canvas.PointerCanceled -= Canvas_PointerCanceled;
+        Canvas.PointerCaptureLost -= Canvas_PointerCanceled;
+        Canvas.DoubleTapped -= Canvas_DoubleTapped;
+        Canvas.PointerWheelChanged -= Canvas_PointerWheelChanged;
+        Canvas.ReleasePointerCaptures();
+        Canvas.ManipulationMode = ManipulationModes.System;
+        // SetDocument(null) has already cleared the layout and tile caches.
         Scroller.Content = null;
+        if (_spareCanvas is null) _spareCanvas = Canvas;
+        else Canvas.RemoveFromVisualTree();
         Canvas = null!;
 
         // Native cleanup can outlive the tab. Release the handlers that

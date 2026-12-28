@@ -1,8 +1,7 @@
 <UserControl
     x:Class="Rune.Controls.PdfViewer"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:win2d="using:Microsoft.Graphics.Canvas.UI.Xaml">
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
     <UserControl.Resources>
         <!-- WinUI requires a separate geometry for each menu's PathIcon. -->
@@ -23,12 +22,7 @@
             HorizontalScrollMode="Enabled"
             VerticalScrollMode="Enabled"
             ViewChanged="Scroller_ViewChanged"
-            SizeChanged="Scroller_SizeChanged">
-            <win2d:CanvasVirtualControl
-                x:Name="Canvas"
-                RegionsInvalidated="Canvas_RegionsInvalidated"
-                CreateResources="Canvas_CreateResources" />
-        </ScrollViewer>
+            SizeChanged="Scroller_SizeChanged" />
         <Grid x:Name="Palm" Visibility="Collapsed" IsHitTestVisible="False"
               HorizontalAlignment="Left" VerticalAlignment="Top" Width="26" Height="26">
             <Grid.RenderTransform><TranslateTransform x:Name="PalmOffset" /></Grid.RenderTransform>
