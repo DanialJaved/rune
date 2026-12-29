@@ -30,11 +30,11 @@ PDF reader: instant open, smooth scrolling, forms, annotations and page editing.
 
 Rune PDF Reader is built on the Microsoft .NET runtime and the Windows App SDK. Both are included in the package, so there is nothing extra to download or install.
 
-A fast, free, open-source PDF reader for Windows that opens instantly, scrolls smoothly through thousand-page documents, and stays out of your way. No account, no subscription, no telemetry, no ads.
+A fast, free, open-source PDF reader for Windows that supports single pages, facing pages and continuous scrolling. No account, no subscription, no telemetry, no ads.
 
 **Fast**
 
-Rune renders with PDFium — the same engine Chrome uses — on a dedicated thread, so scrolling never stutters and the window never freezes. Pages appear progressively: a fast preview first, then a crisp render. Large files stream from disk instead of loading into memory.
+Rune renders with PDFium — the same engine Chrome uses — on a dedicated thread. Pages appear progressively: a fast preview first, then a crisp render. Large files stream from disk instead of loading into memory.
 
 **Clean**
 
@@ -42,20 +42,21 @@ One slim toolbar. Everything else lives in a single menu, so the page gets the s
 
 **Complete**
 
-• Tabs, with each document remembering where you stopped reading
+• Open PDFs from Explorer in tabs and return to your last reading position
+• Choose single or facing pages, a separate cover and continuous or paged navigation
 • Sidebar with page thumbnails, chapters and your own bookmarks
 • Text selection, copy, and find-in-document with highlight-all
 • Form filling — click a field and type; text boxes, dropdowns and checkboxes all save back into the PDF, and you can set the size and colour a field fills in with so your answers stand apart from the printed form (standard AcroForm documents; XFA forms are not supported)
 • Sign a document — draw your signature, type it in a handwriting style, or photograph one on paper and import it: Rune removes the paper automatically, on your device, so only the ink lands on the page. Place it, move it, resize it by its corners, and reuse it next time. Signatures are stored only on your device
 • Everything keeps working when you rotate the page — selecting text, highlighting, filling forms and signing all follow the rotation, so a sideways scan is as usable as any other document
-• Flatten — bake annotations and filled fields into the page so they can't be edited out
+• Flatten — bake annotations and filled fields into the page for a copy with the marks incorporated into the page
 • Signature details — read what a digitally signed document reports, including whether the signature covers the whole file
 • Annotations — highlight, underline, strikeout, sticky notes and freehand pen — saved as standard PDF annotations that any reader can see
 • Type anywhere on a page with the Text tool, whether or not there is anything there already: click, and a bar offers font, size, bold, italic and colour, with every change landing on the words as you make it. What you type is real PDF text rather than a picture of text, so it stays sharp at any zoom and can be searched and copied once the document is flattened
 • Place a picture on a page from a PNG, JPEG, BMP, GIF or TIFF. Transparency is kept, and nothing is removed from it: a picture you chose is placed exactly as it is
 • Anything you place can be picked up again. Click to select it, drag to move it, pull a corner to resize it, or press Delete. Resizing text re-renders it at the new size instead of stretching the letters
 • Page editing — reorder by dragging, delete, copy and paste pages between open documents, drop a PDF into the sidebar to merge it in, or extract a selection to a new file
-• Undo and redo for everything
+• Undo and redo annotations and page edits
 • Full screen reading (F11) and presentation mode (Ctrl+L) for slides
 • Night mode that inverts page colours for comfortable reading in the dark
 • Printing with live preview and page ranges
@@ -105,13 +106,7 @@ Expected result: **everyone / 3+**.
 
 ## Privacy
 
-**Rune collects no data whatsoever,** and makes no network requests at all —
-there is no networking code in the application. The self-updater that used to
-serve the portable build was removed; the Store handles updates.
-
-Everything Rune stores stays on the device, in `%LOCALAPPDATA%\Rune`:
-recently-opened file paths, per-document reading positions and bookmarks, and
-user preferences.
+Rune processes PDFs on the device. Local data includes recent files, thumbnails, bookmarks, preferences, saved signatures, error logs and temporary copies of edited PDFs for sharing. Windows handles external links, printing, sharing and Store updates. Optional support links open third-party services.
 
 Privacy policy URL (required field — point it at the repo's policy):
 `https://github.com/DanialJaved/rune/blob/main/PRIVACY.md`
@@ -135,9 +130,7 @@ Paste the following verbatim:
 > collects no user data. Rune is open source under the GPLv3 and the full source
 > is at https://github.com/DanialJaved/rune
 
-The "no network connections" claim is unconditional as of v0.5.0: `UpdateService`
-was deleted, so no build of Rune contains networking code. Adding any would
-invalidate this justification and the privacy declaration together.
+Review the privacy policy and capability explanation again if Rune adds a network service.
 
 ---
 

@@ -1,23 +1,23 @@
 # Privacy Policy — Rune PDF Reader
 
-_Last updated: 12 August 2026_
+_Last updated: 29 December 2026_
 
 **Rune does not collect, transmit, or share any personal data.**
 
 There is no account, no telemetry, no analytics, no advertising, and no crash
-reporting service. Nothing you open in Rune leaves your computer.
+reporting service. Rune processes PDFs locally. You choose when to share a file or open an external link.
 
 ## What Rune stores, and where
 
 Rune saves a small amount of state locally so it can pick up where you left off.
-All of it lives in `%LOCALAPPDATA%\Rune` on your own machine:
+Rune uses `%LOCALAPPDATA%\Rune` by default. Windows may redirect this folder for Store installs.
 
 | What | Why |
 |---|---|
 | Paths of recently-opened files, and their page-1 thumbnails | To show the recent-documents list |
 | Per-document reading position, zoom and rotation | To reopen a document where you stopped |
 | Bookmarks you create | To restore them next time you open that document |
-| Your preferences (theme, sidebar, keyboard options) | To remember your settings |
+| Your preferences, window position and optional support reminder settings | To remember your settings |
 | Signatures you draw or import, in `signatures\` | So you can reuse one instead of redrawing it |
 | A copy of a document you shared with unsaved edits, in `share\` | So the app you sent it to receives what you were looking at |
 | An error log, if something goes wrong | To help diagnose a crash |
@@ -34,17 +34,13 @@ When you import a photo of your signature, Rune removes the paper background
 itself, on your machine. No online service, no AI model and no upload is
 involved — the photo is read, processed and saved without ever leaving Rune.
 
-You can delete all of it at any time by deleting the `%LOCALAPPDATA%\Rune`
-folder. Uninstalling Rune from the Microsoft Store removes it automatically.
+Close Rune before deleting its local data folder. Removing this folder also removes saved signatures and bookmarks. During saves, Rune may create a temporary or recovery PDF beside the destination file. If a save fails, check for a recovery copy before deleting any files.
 
 ## Network access
 
-**Rune makes no network requests at all.**
+**Rune has no online service of its own.**
 
-Not on startup, not while you read, not ever — there is no networking code left
-in the application. Earlier versions of the portable build could ask GitHub
-whether a newer release existed; that check was removed, and updates now come
-from the Microsoft Store.
+Rune asks Windows to open web links in your browser. Links in PDFs require confirmation. Support, feedback and review links can open Ko-fi, GitHub or the Microsoft Store. Those services have their own privacy policies. Rune does not attach your PDF to these links. Windows handles Store updates.
 
 Share is not an exception. It hands the file to Windows, which hands it to the
 app you chose; Rune opens no connection of its own. Whether the file then goes
@@ -62,8 +58,7 @@ submits them anywhere. A PDF's own Submit button is not wired up: Rune does not
 execute form actions or form JavaScript, so nothing you type into a form can be
 sent over the network by the document itself.
 
-**Sharing is the one thing that hands a document to something else, and only
-when you ask.** Share opens the Windows share sheet and gives the PDF to the app
+**Sharing and printing are optional.** Printing sends output to the printer you choose. Share opens the Windows share sheet and gives the PDF to the app
 you pick from it. Rune does not choose the destination, does not upload
 anything itself, and has no say in what the receiving app does next — if you
 pick a mail or cloud app, the file goes wherever that app sends it. If the
