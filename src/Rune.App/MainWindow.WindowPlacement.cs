@@ -43,7 +43,11 @@ public sealed partial class MainWindow
 
         var area = GetScreenWorkArea(display);
         var placement = saved.FitToWorkArea(area.X, area.Y, area.Width, area.Height);
-        AppWindow.MoveAndResize(new RectInt32(placement.X, placement.Y, placement.Width, placement.Height));
+        // Moving across monitors may change the window DPI and cause Windows
+        // to scale its size. Move first, then apply the saved physical size
+        // on the target display, before restoring maximized state.
+        AppWindow.Move(new PointInt32(placement.X, placement.Y));
+        AppWindow.Resize(new SizeInt32(placement.Width, placement.Height));
         _state.WindowPlacement = placement;
         if (placement.Maximized)
         {
