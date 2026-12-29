@@ -10,6 +10,24 @@ public sealed record WindowPlacementState(int X, int Y, int Width, int Height, b
     public bool IsValid => Width > 0 && Height > 0;
 
     /// <summary>
+    /// WorkArea documentation describes display-relative coordinates, while
+    /// WinAppSDK 2.2 has been observed returning screen coordinates. If the
+    /// work rectangle already lies within the physical display, preserve it;
+    /// otherwise translate its origin from display-relative coordinates.
+    /// </summary>
+    public static (int X, int Y) ScreenWorkAreaOrigin(
+        int displayX, int displayY, int displayWidth, int displayHeight,
+        int workX, int workY, int workWidth, int workHeight)
+    {
+        bool alreadyAbsolute = workX >= displayX && workY >= displayY &&
+            (long)workX + workWidth <= (long)displayX + displayWidth &&
+            (long)workY + workHeight <= (long)displayY + displayHeight;
+        return alreadyAbsolute ? (workX, workY) :
+            ((int)Math.Clamp((long)displayX + workX, int.MinValue, int.MaxValue),
+             (int)Math.Clamp((long)displayY + workY, int.MinValue, int.MaxValue));
+    }
+
+    /// <summary>
     /// Fit into the current monitor work area. In the unchanged layout the
     /// previous placement is retained; if a display disappears or is resized,
     /// the window remains reachable.

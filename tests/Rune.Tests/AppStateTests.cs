@@ -105,6 +105,19 @@ public class AppStateTests
     }
 
     [Fact]
+    public void WindowPlacement_AbsoluteAndRelativeMonitorWorkAreasResolveToScreenCoordinates()
+    {
+        Assert.Equal((2580, 0), WindowPlacementState.ScreenWorkAreaOrigin(
+            2560, 0, 1600, 1200, 2580, 0, 1580, 1152));
+        Assert.Equal((2580, 0), WindowPlacementState.ScreenWorkAreaOrigin(
+            2560, 0, 1600, 1200, 20, 0, 1580, 1152));
+        Assert.Equal((-1920, 40), WindowPlacementState.ScreenWorkAreaOrigin(
+            -1920, 0, 1920, 1080, -1920, 40, 1920, 1040));
+        Assert.Equal((-1920, 40), WindowPlacementState.ScreenWorkAreaOrigin(
+            -1920, 0, 1920, 1080, 0, 40, 1920, 1040));
+    }
+
+    [Fact]
     public void WindowPlacement_ClampsOffscreenAndOversizedBoundsToAvailableDisplay()
     {
         var placement = new WindowPlacementState(3100, -600, 2400, 1300, false);
