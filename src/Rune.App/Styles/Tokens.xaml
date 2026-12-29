@@ -11,18 +11,16 @@
     <x:Double x:Key="SpaceL">16</x:Double>
     <x:Double x:Key="SpaceXL">24</x:Double>
 
-    <!-- Header bar (Papers headerbar is 47px @1x; 44 reads right on Fluent) -->
-    <x:Double x:Key="HeaderHeight">44</x:Double>
-    <x:Double x:Key="IconButtonSize">36</x:Double>
+    <!-- A 32 DIP target matches the page field. Keep the 20-unit path grid
+         intact and render its artwork at 18 DIP, centred in that grid. -->
+    <x:Double x:Key="HeaderHeight">38</x:Double>
+    <x:Double x:Key="IconButtonSize">32</x:Double>
     <x:Double x:Key="IconGlyphSize">20</x:Double>
+    <x:Double x:Key="IconGlyphScale">0.9</x:Double>
+    <Thickness x:Key="HeaderPadding">6,3</Thickness>
+    <x:Double x:Key="ZoomPillHeight">44</x:Double>
 
-    <!-- Fluent's minimum comfortable touch target. The 36px header buttons are
-         deliberately left below it: they sit in a 44px bar with 2px gaps, so a
-         finger that misses one hits its neighbour rather than nothing, and
-         widening them would loosen the proportions the header is built on. It
-         is the controls that float alone — the zoom pill, the find bar, the
-         sidebar switcher — where a miss hits the page instead, and those are
-         sized from here. -->
+    <!-- Keep isolated buttons, sidebar segments and title-bar targets at 40 DIP. -->
     <x:Double x:Key="TouchTargetMin">40</x:Double>
 
     <!-- Corner radii -->

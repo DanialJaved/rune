@@ -4,8 +4,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <!-- One optical grid for all document controls. Keep the 20-unit geometry
-         unscaled so opposing strokes line up at the same raster positions. -->
+    <!-- Scale the complete drawing, including strokes, without cropping paths. -->
     <Style x:Key="ReaderGlyph" TargetType="Path">
         <Setter Property="Width" Value="{StaticResource IconGlyphSize}" />
         <Setter Property="Height" Value="{StaticResource IconGlyphSize}" />
@@ -14,6 +13,12 @@
         <Setter Property="StrokeEndLineCap" Value="Round" />
         <Setter Property="StrokeLineJoin" Value="Round" />
         <Setter Property="Stretch" Value="None" />
+        <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+        <Setter Property="RenderTransform">
+            <Setter.Value>
+                <ScaleTransform ScaleX="{StaticResource IconGlyphScale}" ScaleY="{StaticResource IconGlyphScale}" />
+            </Setter.Value>
+        </Setter>
         <Setter Property="IsHitTestVisible" Value="False" />
         <Setter Property="Stroke" Value="{ThemeResource TextFillColorPrimaryBrush}" />
     </Style>

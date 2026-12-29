@@ -105,7 +105,7 @@
             x:Name="Toolbar"
             Grid.Row="1"
             MinHeight="{StaticResource HeaderHeight}" SizeChanged="Toolbar_SizeChanged"
-            Padding="8,4"
+            Padding="{StaticResource HeaderPadding}"
             ColumnSpacing="2">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
@@ -237,8 +237,8 @@
                     AutomationProperties.Name="Pen" ToolTipService.ToolTip="Draw with pen (Ctrl+E)">
                     <Grid>
                         <ContentPresenter Content="{Binding Foreground, ElementName=PenToolButton}" ContentTemplate="{StaticResource PenGlyph}" />
-                        <Border x:Name="PenColorStrip" Height="4" Width="18" VerticalAlignment="Bottom"
-                                Margin="0,0,0,-5" CornerRadius="2" BorderThickness="0.5"
+                        <Border x:Name="PenColorStrip" Height="3" Width="16" VerticalAlignment="Bottom"
+                                Margin="0,0,0,-4" CornerRadius="2" BorderThickness="0.5"
                                 BorderBrush="{ThemeResource TextFillColorSecondaryBrush}" />
                     </Grid>
                 </ToggleButton>
@@ -250,8 +250,8 @@
                     AutomationProperties.Name="Highlighter" ToolTipService.ToolTip="Highlight text (Ctrl+Shift+H)">
                     <Grid>
                         <ContentPresenter Content="{Binding Foreground, ElementName=HighlighterToolButton}" ContentTemplate="{StaticResource HighlighterGlyph}" />
-                        <Border x:Name="HighlighterColorStrip" Height="4" Width="18" VerticalAlignment="Bottom"
-                                Margin="0,0,0,-5" CornerRadius="2" BorderThickness="0.5"
+                        <Border x:Name="HighlighterColorStrip" Height="3" Width="16" VerticalAlignment="Bottom"
+                                Margin="0,0,0,-4" CornerRadius="2" BorderThickness="0.5"
                                 BorderBrush="{ThemeResource TextFillColorSecondaryBrush}" />
                     </Grid>
                 </ToggleButton>
@@ -558,9 +558,9 @@
                 Visibility="Collapsed"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Bottom"
-                Margin="0,0,24,24"
-                Height="48"
-                Padding="4,0">
+                Margin="0,0,16,16"
+                Height="{StaticResource ZoomPillHeight}"
+                Padding="2,0">
                 <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                     <Button
                         x:Name="ZoomOutButton"
