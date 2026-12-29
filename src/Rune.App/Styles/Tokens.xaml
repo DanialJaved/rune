@@ -18,6 +18,8 @@
     <x:Double x:Key="IconGlyphSize">20</x:Double>
     <x:Double x:Key="IconGlyphScale">0.9</x:Double>
     <Thickness x:Key="HeaderPadding">6,3</Thickness>
+    <x:Double x:Key="ToolbarGap">2</x:Double>
+    <Thickness x:Key="PageGroupMargin">8,0,0,0</Thickness>
     <x:Double x:Key="ZoomPillHeight">44</x:Double>
 
     <!-- Keep isolated buttons, sidebar segments and title-bar targets at 40 DIP. -->

@@ -74,7 +74,7 @@ public sealed partial class MainWindow
             panel = BuildToolPanel(tool);
             _toolPanels[tool] = panel;
         }
-        panel.Flyout.ShowAt(panel.Anchor);
+        panel.Flyout.ShowAt(panel.Anchor.Visibility == Visibility.Visible ? panel.Anchor : EditOverflow);
     }
 
     private ToolStyle StyleFor(AnnotationTool tool)

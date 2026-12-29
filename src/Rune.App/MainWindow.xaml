@@ -106,11 +106,7 @@
             Grid.Row="1"
             MinHeight="{StaticResource HeaderHeight}" SizeChanged="Toolbar_SizeChanged"
             Padding="{StaticResource HeaderPadding}"
-            ColumnSpacing="2">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
+            ColumnSpacing="{StaticResource ToolbarGap}">
             <!-- Left group = view state (sidebar, page, fit, rotate);
                  right group = actions (find, pen, night, menu). -->
             <Grid.ColumnDefinitions>
@@ -138,11 +134,11 @@
                 <ContentPresenter Content="{Binding Foreground, ElementName=SidebarButton}" ContentTemplate="{StaticResource SidebarGlyph}" />
             </ToggleButton>
 
-            <StackPanel
+            <StackPanel x:Name="PageGroup" SizeChanged="Toolbar_SizeChanged"
                 Grid.Column="1"
                 Orientation="Horizontal"
                 Spacing="6"
-                Margin="8,0,0,0"
+                Margin="{StaticResource PageGroupMargin}"
                 VerticalAlignment="Center">
                 <NumberBox
                     x:Name="PageBox"
@@ -161,7 +157,7 @@
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
             </StackPanel>
 
-            <Border Grid.Column="2" Style="{StaticResource HeaderSeparatorStyle}" Margin="8,0,4,0" />
+            <Border x:Name="PageDivider" Grid.Column="2" Style="{StaticResource HeaderSeparatorStyle}" Margin="8,0,4,0" />
 
             <ToggleButton
                 x:Name="FitWidthButton"
@@ -214,14 +210,8 @@
                 <ContentPresenter Content="{Binding Foreground, ElementName=RotateRightButton}" ContentTemplate="{StaticResource RotateRightGlyph}" />
             </Button>
 
-            <!-- Annotation tools, centred in the toolbar's empty middle column
-                 (Snipping Tool's arrangement). Exactly one is armed at a time;
-                 clicking one opens its options directly beneath it. -->
-            <!-- Spans every column rather than sitting in the empty middle one:
-                 the left group is much wider than the right, so centring within
-                 the gap would leave the cluster visibly off-centre in the
-                 window. Overlaying and centring across the whole row puts it
-                 where the eye expects. -->
+            <!-- A single row. Centre the group across the header when it fits,
+                 otherwise use the space between the reader controls. -->
             <StackPanel
                 Grid.Column="0"
                 Grid.ColumnSpan="12"
@@ -295,6 +285,36 @@
                     AutomationProperties.Name="Eraser" ToolTipService.ToolTip="Erase an annotation">
                     <ContentPresenter Content="{Binding Foreground, ElementName=EraserToolButton}" ContentTemplate="{StaticResource EraserGlyph}" />
                 </ToggleButton>
+                <Button x:Name="EditOverflow" Visibility="Collapsed" IsEnabled="False"
+                        Style="{StaticResource IconButtonStyle}" AutomationProperties.Name="More editing tools"
+                        ToolTipService.ToolTip="More editing tools">
+                    <Grid>
+                        <FontIcon Glyph="&#xE712;" FontSize="16" />
+                        <Ellipse x:Name="ActiveToolDot" Width="6" Height="6" Visibility="Collapsed"
+                                 VerticalAlignment="Bottom" Margin="0,0,0,-4"
+                                 Fill="{ThemeResource AccentFillColorDefaultBrush}" />
+                    </Grid>
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="EditMenu" Placement="Bottom" Opening="EditMenu_Opening">
+                            <ToggleMenuFlyoutItem x:Name="PenOverflow" Text="Pen" Click="PenToolButton_Click" KeyboardAcceleratorTextOverride="Ctrl+E" />
+                            <ToggleMenuFlyoutItem x:Name="HighlighterOverflow" Text="Highlighter" Click="HighlighterToolButton_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+H" />
+                            <ToggleMenuFlyoutItem x:Name="NoteOverflow" Text="Sticky note" Click="NoteToolButton_Click" KeyboardAcceleratorTextOverride="Ctrl+6" />
+                            <ToggleMenuFlyoutItem x:Name="TextOverflow" Text="Text" Click="TextToolButton_Click" />
+                            <ToggleMenuFlyoutItem x:Name="ImageOverflow" Text="Picture" Click="ImageToolButton_Click" />
+                            <ToggleMenuFlyoutItem x:Name="SignOverflow" Text="Sign" Click="SignToolButton_Click" />
+                            <ToggleMenuFlyoutItem x:Name="EraserOverflow" Text="Eraser" Click="EraserToolButton_Click" />
+                            <MenuFlyoutSeparator x:Name="ReaderOverflowDivider" />
+                            <ToggleMenuFlyoutItem x:Name="WidthOverflow" Text="Fit width" Click="FitWidthButton_Click" KeyboardAcceleratorTextOverride="Ctrl+2" />
+                            <ToggleMenuFlyoutItem x:Name="PageOverflow" Text="Fit page" Click="FitPageButton_Click" KeyboardAcceleratorTextOverride="Ctrl+0" />
+                            <MenuFlyoutItem x:Name="LeftOverflow" Text="Rotate left" Click="RotateLeftButton_Click" KeyboardAcceleratorTextOverride="Ctrl+Shift+R" />
+                            <MenuFlyoutItem x:Name="RightOverflow" Text="Rotate right" Click="RotateButton_Click" KeyboardAcceleratorTextOverride="Ctrl+R" />
+                            <ToggleMenuFlyoutItem x:Name="SidebarOverflow" Text="Show sidebar" Click="SidebarButton_Click" KeyboardAcceleratorTextOverride="F9" />
+                            <MenuFlyoutItem x:Name="LayoutOverflow" Text="Page layout" Click="LayoutOverflow_Click" />
+                            <MenuFlyoutItem x:Name="FindOverflow" Text="Find in document" Click="FindButton_Click" KeyboardAcceleratorTextOverride="Ctrl+F" />
+                            <ToggleMenuFlyoutItem x:Name="NightOverflow" Text="Night mode" Click="NightButton_Click" KeyboardAcceleratorTextOverride="Ctrl+I" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
             </StackPanel>
 
             <Button

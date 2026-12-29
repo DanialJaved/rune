@@ -2,6 +2,8 @@
 
 ## What's new
 
+- Keep the toolbar on one row. In narrower windows, use the three-dot menu for more editing tools. When space gets tight, the menu holds all seven tools and additional reading controls.
+
 - Read single pages or facing spreads, with an optional separate cover. Switch between continuous scrolling and one spread at a time.
 - Search the document or find a command in the same panel. Jump to pages and return to your last position.
 - Open another PDF from Explorer in a tab. Move a tab to a separate window and restore window size on the next launch.

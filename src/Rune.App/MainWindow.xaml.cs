@@ -822,7 +822,7 @@ public sealed partial class MainWindow : Window
                      // The annotation cluster. A tool button left out of this
                      // list stays permanently greyed out — nothing else enables it.
                      PenToolButton, HighlighterToolButton, NoteToolButton,
-                     TextToolButton, ImageToolButton, SignToolButton, EraserToolButton,
+                     TextToolButton, ImageToolButton, SignToolButton, EraserToolButton, EditOverflow,
                  })
         {
             control.IsEnabled = ready;
@@ -838,6 +838,7 @@ public sealed partial class MainWindow : Window
 
         if (viewer is null)
         {
+            SyncToolButtons(AnnotationTool.None);
             PageCountLabel.Text = "";
             FlattenMenuItem.IsEnabled = false;
             SignaturesMenuItem.IsEnabled = false;
@@ -905,6 +906,7 @@ public sealed partial class MainWindow : Window
         ImageToolButton.IsChecked = tool == AnnotationTool.Image;
         SignToolButton.IsChecked = tool == AnnotationTool.Signature;
         EraserToolButton.IsChecked = tool == AnnotationTool.Eraser;
+        SyncOverflow(tool);
     }
 
     /// <summary>
@@ -1127,17 +1129,6 @@ public sealed partial class MainWindow : Window
             AppWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.Default);
         // Land the reading view on the page the show ended on.
         _activeViewer?.GoToPage(page);
-    }
-
-    private void Toolbar_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        // Keep the tools centered until they would overlap the page controls.
-        double width = e.NewSize.Width;
-        bool wrap = width < 790;
-        bool inGap = !wrap && width < 1050;
-        Grid.SetRow(EditTools, wrap ? 1 : 0);
-        Grid.SetColumn(EditTools, inGap ? 7 : 0);
-        Grid.SetColumnSpan(EditTools, inGap ? 1 : 12);
     }
 
     private void AutoZoom_Click(object sender, RoutedEventArgs e) => SetFitMode(FitMode.Automatic);
@@ -2486,6 +2477,10 @@ public sealed partial class MainWindow : Window
             else if (_palette is { IsOpen: true })
             {
                 HideFindBar();
+            }
+            else if (EditMenu.IsOpen)
+            {
+                EditMenu.Hide();
             }
             else if (IsToolOptionsOpen)
             {
