@@ -44,8 +44,14 @@ public sealed class AppSettings
     /// <summary>Reopen last session's tabs on launch.</summary>
     public bool RestoreSession { get; set; } = true;
 
+    /// <summary>Route files opened from Explorer to tabs in the running instance.</summary>
+    public bool OpenExternalFilesInTabs { get; set; } = true;
+
     /// <summary>Enable j/k/g/G-style navigation keys.</summary>
     public bool VimKeys { get; set; } = true;
+
+    /// <summary>Hold the middle mouse button and drag to pan the document.</summary>
+    public bool MiddleMouseDragScroll { get; set; } = true;
 
     // AutoCheckUpdates / LastUpdateCheckUtc used to live here. Rune no longer
     // updates itself — the Store does — so both are gone. Existing state.json
@@ -163,6 +169,9 @@ public sealed class AppState
     public List<RecentFile> Recents { get; set; } = [];
     public SessionState Session { get; set; } = new();
     public AppSettings Settings { get; set; } = new();
+
+    /// <summary>Last normal window bounds and whether it was maximized.</summary>
+    public WindowPlacementState? WindowPlacement { get; set; }
 
     public const int MaxRecents = 30;
 

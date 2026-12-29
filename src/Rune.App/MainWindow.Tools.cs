@@ -102,7 +102,7 @@ public sealed partial class MainWindow
         var caption = (Style)Application.Current.Resources["CaptionTextBlockStyle"];
         var secondary = (Style)Application.Current.Resources["SecondaryTextStyle"];
 
-        var panel = new ToolPanel { Flyout = new Flyout(), Anchor = anchor, Swatches = [] };
+        var panel = new ToolPanel { Flyout = new Flyout { OverlayInputPassThroughElement = AnnotationToolsPanel }, Anchor = anchor, Swatches = [] };
 
         // ---- Signature has its own panel entirely ----
         if (tool == AnnotationTool.Signature)

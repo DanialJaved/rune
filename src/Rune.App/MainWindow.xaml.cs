@@ -52,6 +52,12 @@ public sealed partial class MainWindow : Window
         _state = _store.Load();
         ApplyTheme(_state.Settings.Theme);
         NightButton.IsChecked = _state.Settings.NightMode;
+        AppWindow.Changed += (_, _) =>
+        {
+            CaptureWindowPlacement();
+            UpdateTabEdgeHitArea();
+        };
+        UpdateTabEdgeHitArea();
 
         // With the theme set to "System", flipping Windows' theme changes
         // ActualTheme without going through ApplyTheme — the caption buttons
@@ -85,6 +91,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            CaptureWindowPlacement();
             if (_closeApproved || AllDocumentViews().All(v => !v.IsDirty))
             {
                 return;
@@ -193,6 +200,7 @@ public sealed partial class MainWindow : Window
         double scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
         double inset = AppWindow.TitleBar.RightInset / scale;
         TitleBarDragArea.MinWidth = Math.Max(48, inset + 48);
+        UpdateTabEdgeHitArea();
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -206,6 +214,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _sessionRestored = true;
+        CaptureWindowPlacement();
         try
         {
             await RestoreSessionAsync();
@@ -219,8 +228,24 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// False when this launch brought its own file (Explorer double-click):
+    /// the user asked to read that file, not to get last time's tabs back
+    /// alongside it. A bare launch (Start menu, taskbar) still restores the
+    /// session. Set by App before the window is activated. Same rule as
+    /// SumatraPDF's RestoreSession.
+    /// </summary>
+    internal bool RestoreSessionOnStartup { get; set; } = true;
+
     private async Task RestoreSessionAsync()
     {
+        if (!RestoreSessionOnStartup)
+        {
+            // The launch file is about to add its own tab, which settles the
+            // start page. Touching it here would show the recents grid for a
+            // frame and start its thumbnail loads on top of the document load.
+            return;
+        }
         if (!_state.Settings.RestoreSession)
         {
             UpdateStartPageVisibility();
@@ -295,6 +320,7 @@ public sealed partial class MainWindow : Window
         view.OpenSidebarOnLoad = _state.Settings.SidebarOpenByDefault;
         view.Viewer.LinkActivated += Viewer_LinkActivated;
         view.Viewer.NightMode = _state.Settings.NightMode;
+        view.Viewer.MiddleMouseDragScroll = _state.Settings.MiddleMouseDragScroll;
         SeedToolStyles(view.Viewer);
         view.Viewer.DocumentEdited += (_, _) => UpdateDirtyIndicator(view);
         view.Viewer.ActiveToolChanged += (_, tool) => SyncToolButtons(tool);
@@ -344,6 +370,7 @@ public sealed partial class MainWindow : Window
             Tag = view,
             IconSource = new SymbolIconSource { Symbol = Symbol.Document },
         };
+        UpdateTabHeightForEdgeHitArea(tab);
         Tabs.TabItems.Add(tab);
         if (select)
         {
@@ -360,6 +387,8 @@ public sealed partial class MainWindow : Window
                 string.Equals(v.FilePath, path, StringComparison.OrdinalIgnoreCase))
             {
                 Tabs.SelectedItem = tabItem;
+                _showHome = false;
+                UpdateStartPageVisibility();
                 return;
             }
         }
@@ -683,6 +712,14 @@ public sealed partial class MainWindow : Window
         if (_activeViewer is null)
         {
             return;
+        }
+        // A flyout is light-dismiss UI: its overlay normally consumes the
+        // next click. Tool panels pass input through to the tool cluster so
+        // a single re-click can disarm the viewer. Also close the old panel
+        // when changing tools (including switching with a keyboard shortcut).
+        if (_activeViewer.ActiveTool != tool)
+        {
+            HideToolOptions();
         }
         _activeViewer.ActiveTool = tool;
         SyncToolButtons(tool);
@@ -1475,18 +1512,22 @@ public sealed partial class MainWindow : Window
             SelectedItem = _state.Settings.Theme,
             MinWidth = 160,
         };
-        var restoreCheck = new CheckBox { Content = "Reopen last session at startup", IsChecked = _state.Settings.RestoreSession };
+        var restoreCheck = new CheckBox { Content = "Reopen last session when started without a file", IsChecked = _state.Settings.RestoreSession };
+        var externalTabsCheck = new CheckBox { Content = "Open files from Explorer as tabs in Rune", IsChecked = _state.Settings.OpenExternalFilesInTabs };
         var sidebarCheck = new CheckBox { Content = "Show the sidebar when a document opens", IsChecked = _state.Settings.SidebarOpenByDefault };
         var thumbsCheck = new CheckBox { Content = "Show recent documents as thumbnails on the start page", IsChecked = _state.Settings.ShowRecentThumbnails };
         var vimCheck = new CheckBox { Content = "Keyboard navigation (j/k scroll, gg/G first/last page, n next hit)", IsChecked = _state.Settings.VimKeys };
+        var middlePanCheck = new CheckBox { Content = "Hold middle mouse button to drag the page", IsChecked = _state.Settings.MiddleMouseDragScroll };
 
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(new TextBlock { Text = "Theme", Opacity = 0.7 });
         panel.Children.Add(themeBox);
         panel.Children.Add(restoreCheck);
+        panel.Children.Add(externalTabsCheck);
         panel.Children.Add(sidebarCheck);
         panel.Children.Add(thumbsCheck);
         panel.Children.Add(vimCheck);
+        panel.Children.Add(middlePanCheck);
         panel.Children.Add(new TextBlock
         {
             Text = $"Rune {CurrentVersion}",
@@ -1507,9 +1548,15 @@ public sealed partial class MainWindow : Window
         {
             _state.Settings.Theme = themeBox.SelectedItem as string ?? "System";
             _state.Settings.RestoreSession = restoreCheck.IsChecked == true;
+            _state.Settings.OpenExternalFilesInTabs = externalTabsCheck.IsChecked == true;
             _state.Settings.SidebarOpenByDefault = sidebarCheck.IsChecked == true;
             _state.Settings.ShowRecentThumbnails = thumbsCheck.IsChecked == true;
             _state.Settings.VimKeys = vimCheck.IsChecked == true;
+            _state.Settings.MiddleMouseDragScroll = middlePanCheck.IsChecked == true;
+            foreach (var view in AllDocumentViews())
+            {
+                view.Viewer.MiddleMouseDragScroll = _state.Settings.MiddleMouseDragScroll;
+            }
             ApplyTheme(_state.Settings.Theme);
             _store.Save(_state);
             PopulateRecents(); // reflect the thumbnails toggle immediately
@@ -2333,22 +2380,35 @@ public sealed partial class MainWindow : Window
         if (!File.Exists(path))
         {
             ShowError($"File not found: {path}");
+            UpdateStartPageVisibility(); // a launch that skipped session restore has nothing else to show
             return;
         }
+        path = Path.GetFullPath(path);
         OpenOrActivate(path);
 
-        // Command-line overrides for scripted testing.
-        if ((initialPage ?? initialZoom) is not null && CurrentView is { } view)
+        // Hold the view for this activation and await its full load even
+        // when there are no overrides, so the next queued file cannot steal
+        // the selection before this one is ready.
+        if (CurrentView is not { } view || !string.Equals(
+            view.FilePath, path, StringComparison.OrdinalIgnoreCase))
         {
-            await view.EnsureLoadedAsync(null);
-            if (initialZoom is double z)
-            {
-                view.Viewer.SetZoom(z);
-            }
-            if (initialPage is int p)
-            {
-                view.Viewer.GoToPage(p - 1);
-            }
+            return;
+        }
+
+        await view.EnsureLoadedAsync(null);
+        if (view.LoadError is not null)
+        {
+            return;
+        }
+
+        // Command-line overrides for scripted testing.
+        if (initialZoom is double z && double.IsFinite(z) && z > 0)
+        {
+            view.Viewer.SetZoom(z);
+        }
+        if (initialPage is int p && p > 0)
+        {
+            view.Viewer.GoToPage(p - 1);
         }
     }
 

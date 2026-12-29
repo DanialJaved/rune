@@ -5,13 +5,8 @@ namespace Rune.Tests;
 /// <summary>
 /// Zoom must keep the point under the cursor stationary.
 ///
-/// The bug these tests exist for: the viewer used to scale the scroll offset by
-/// the zoom ratio, which silently assumes document space scales purely with
-/// zoom. It doesn't — PageLayout's Margin and PageGap are constant DIPs and
-/// pages are centred — so the error accumulated once per page gap and the view
-/// drifted further the deeper into the document you were.
-/// <see cref="OldPureScaleFormula_DriftsDeepInTheDocument"/> pins that down.
-/// </summary>
+/// Optical preview and committed layout must keep the same page-space
+/// anchor; fixed viewport filling can change the canvas centring.
 public class ZoomAnchorTests
 {
     private const double ViewportW = 1200;
@@ -132,46 +127,78 @@ public class ZoomAnchorTests
         Assert.True(double.IsFinite(x) && double.IsFinite(y));
     }
 
-    /// <summary>
-    /// Characterizes the bug this work fixes. The old code scaled the raw
-    /// scroll offset by the zoom ratio; this reproduces that formula and shows
-    /// it drifts by tens of DIPs deep in a document — far past anything a user
-    /// would call "following the cursor".
-    /// </summary>
     [Fact]
-    public void OldPureScaleFormula_DriftsDeepInTheDocument()
+    public void OldPureScaleFormula_DriftsInViewportFilledCanvas()
     {
-        const double fromZoom = 1.0, toZoom = 2.0;
-        const double viewportX = 640, viewportY = 380;
-        const double localX = 300, localY = 400;
+        var before = Layout(0.2);
+        var after = Layout(0.4);
+        double x = ViewportW / 2;
+        double oldDocumentX = before.GetPageRect(40).X + 306 * before.Zoom;
+        double newDocumentX = after.GetPageRect(40).X + 306 * after.Zoom;
+        double incorrectlyScaledX = oldDocumentX * 2;
+        Assert.True(Math.Abs(newDocumentX - incorrectlyScaledX) > 100);
+        var anchor = ZoomAnchor.Capture(before, oldDocumentX - x, before.GetPageRect(40).Y, x, 0);
+        var (sx, _) = ZoomAnchor.Restore(after, anchor, x, 0);
+        Assert.Equal(x, newDocumentX - sx, precision: 6);
+    }
 
-        static double OldDrift(int page, double fromZoom, double toZoom, double localY, double viewportY)
-        {
-            var before = Layout(fromZoom);
-            var rect = before.GetPageRect(page);
-            double scrollY = rect.Y + localY * fromZoom - viewportY;
+    [Theory]
+    [InlineData(0.1, 1.0, 6.4)]
+    [InlineData(0.2, 0.5, 6.4)]
+    [InlineData(1.0, 0.1, 6.4)]
+    [InlineData(3.2, 0.1, 2.0)]
+    [InlineData(6.4, 0.1, 1.0)]
+    public void OpticalLimits_AlwaysStayInsideAbsoluteZoomBounds(
+        double committed, double expectedMin, double expectedMax)
+    {
+        var (min, max) = ZoomAnchor.OpticalPreviewLimits(committed, 0.1, 6.4);
+        Assert.Equal(expectedMin, min, 5);
+        Assert.Equal(expectedMax, max, 5);
+        Assert.InRange(committed * min, 0.1 - 1e-6, 6.4);
+        Assert.InRange(committed * max, 0.1, 6.4 + 1e-6);
+    }
 
-            // The old arithmetic: documentY * ratio - anchor.
-            double ratio = toZoom / fromZoom;
-            double newScrollY = (scrollY + viewportY) * ratio - viewportY;
+    [Theory]
+    [InlineData(0.2, 2.5, 30)] // viewport-filled width
+    [InlineData(1.0, 2.0, 40)] // wider than viewport after zoom
+    [InlineData(3.0, 0.4, 40)] // narrower than viewport after zoom
+    [InlineData(0.3, 0.8, 999)]
+    public void OpticalFrame_CentreSurvivesRebase(double committed, double factor, int page)
+    {
+        var before = Layout(committed);
+        const double localX = 306, localY = 350;
+        double x = ViewportW / 2, y = ViewportH / 2;
+        var rect = before.GetPageRect(page);
+        double scaledScrollX = (rect.X + committed * localX) * factor - x;
+        double scaledScrollY = (rect.Y + committed * localY) * factor - y;
+        var anchor = ZoomAnchor.CaptureOpticalPreview(before,
+            scaledScrollX, scaledScrollY, x, y, factor);
+        Assert.Equal(page, anchor.PageIndex);
+        Assert.Equal(localX, anchor.LocalX, precision: 6);
+        Assert.Equal(localY, anchor.LocalY, precision: 6);
 
-            var after = Layout(toZoom);
-            return after.GetPageRect(page).Y + localY * toZoom - newScrollY - viewportY;
-        }
+        var after = Layout(committed * factor);
+        var (sx, sy) = ZoomAnchor.Restore(after, anchor, x, y);
+        var newRect = after.GetPageRect(page);
+        Assert.Equal(x, newRect.X + anchor.LocalX * after.Zoom - sx, precision: 6);
+        Assert.Equal(y, newRect.Y + anchor.LocalY * after.Zoom - sy, precision: 6);
+    }
 
-        double driftPage0 = OldDrift(0, fromZoom, toZoom, localY, viewportY);
-        double driftPage40 = OldDrift(40, fromZoom, toZoom, localY, viewportY);
-        double driftPage999 = OldDrift(999, fromZoom, toZoom, localY, viewportY);
-
-        // Barely visible on page 1 — which is why this shipped.
-        Assert.True(Math.Abs(driftPage0) < 30, $"page 0 drift {driftPage0:0.#}");
-        // Clearly wrong by page 40, and hopeless deep in a long document.
-        Assert.True(Math.Abs(driftPage40) > 100, $"page 40 drift was only {driftPage40:0.#}");
-        Assert.True(Math.Abs(driftPage999) > Math.Abs(driftPage40) * 10,
-            $"drift should grow with page index: page 40 {driftPage40:0.#}, page 999 {driftPage999:0.#}");
-
-        // The replacement holds steady exactly where the old one fell apart.
-        var (_, newDrift) = RoundTrip(fromZoom, toZoom, 999, localX, localY, viewportX, viewportY);
-        Assert.True(Math.Abs(newDrift) < 0.5, $"new formula drift {newDrift:0.###}");
+    [Theory]
+    [InlineData(0.1, 2.0)]
+    [InlineData(1.0, 2.0)]
+    [InlineData(4.0, 0.5)]
+    public void OpticalFrame_PageSpacingMatchesCommittedLayout(double committed, double factor)
+    {
+        var before = Layout(committed);
+        var after = Layout(committed * factor);
+        int page = 38;
+        var oldPage = before.GetPageRect(page);
+        var newPage = after.GetPageRect(page);
+        Assert.Equal(oldPage.Height * factor, newPage.Height, precision: 6);
+        double oldGap = before.GetPageRect(page + 1).Y - oldPage.Bottom;
+        double newGap = after.GetPageRect(page + 1).Y - newPage.Bottom;
+        Assert.Equal(oldGap * factor, newGap, precision: 6);
+        Assert.Equal(before.ScaledMargin * factor, after.ScaledMargin, precision: 6);
     }
 }

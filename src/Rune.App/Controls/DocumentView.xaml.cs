@@ -23,6 +23,7 @@ public sealed partial class DocumentView : UserControl
 
     private PdfDocument? _document;
     private bool _loaded;
+    private Task? _loadTask;
     private bool _syncingSelection;
 
     public string FilePath { get; }
@@ -103,12 +104,11 @@ public sealed partial class DocumentView : UserControl
         });
 
     /// <summary>Opens the document (once) and populates the view. Safe to await repeatedly.</summary>
-    public async Task EnsureLoadedAsync(RecentFile? restore)
+    public Task EnsureLoadedAsync(RecentFile? restore)
+        => _loadTask ??= LoadCoreAsync(restore);
+
+    private async Task LoadCoreAsync(RecentFile? restore)
     {
-        if (_loaded)
-        {
-            return;
-        }
         _loaded = true;
 
         try

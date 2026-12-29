@@ -30,6 +30,72 @@ public partial class App : Application
             ErrorLog.Default.Write("UnobservedTaskException", e.Exception);
             e.SetObserved();
         };
+
+        // Another Rune.exe (Explorer opening a PDF) handed us its file.
+        SingleInstance.ActivationQueued += DrainRedirectedActivations;
+    }
+
+    /// <summary>
+    /// 1 while a drain is scheduled or running. Each hand-over awaits its
+    /// document load, so without this two drains could interleave on the
+    /// dispatcher and a --page meant for one file could land on the other's
+    /// tab. One drain at a time keeps arrival order.
+    /// </summary>
+    private static int _drainScheduled;
+    private static int _initialActivationComplete;
+
+    /// <summary>
+    /// Moves queued hand-overs from other processes onto the UI thread and
+    /// opens them as tabs, one after another. Called from a pool thread when
+    /// one arrives, and once from OnLaunched for anything that arrived before
+    /// the window did. Dequeuing happens only on the dispatcher, so nothing is
+    /// opened twice.
+    /// </summary>
+    private static void DrainRedirectedActivations()
+    {
+        if (Volatile.Read(ref _initialActivationComplete) == 0 || MainWindow is not MainWindow window)
+        {
+            return; // OnLaunched drains the queue after its own file(s) have opened
+        }
+
+        if (Interlocked.Exchange(ref _drainScheduled, 1) != 0)
+        {
+            return; // the running drain will pick this one up, or re-arm below
+        }
+
+        if (!window.DispatcherQueue.TryEnqueue(async () =>
+        {
+            try
+            {
+                while (SingleInstance.Pending.TryDequeue(out var request))
+                {
+                    try
+                    {
+                        await window.HandleActivationAsync(request);
+                    }
+                    catch (Exception ex)
+                    {
+                        ErrorLog.Default.Write("RedirectedActivation", ex);
+                        ReportToUser(ex.Message);
+                    }
+                }
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _drainScheduled, 0);
+                // A hand-over that arrived after the loop saw an empty queue
+                // but before the flag dropped was turned away above.
+                if (!SingleInstance.Pending.IsEmpty)
+                {
+                    DrainRedirectedActivations();
+                }
+            }
+        }))
+        {
+            // The dispatcher may be shutting down. Don't leave the flag set
+            // if the OS rejected the work item.
+            Interlocked.Exchange(ref _drainScheduled, 0);
+        }
     }
 
     /// <summary>
@@ -61,28 +127,29 @@ public partial class App : Application
             window.AppWindow.SetIcon(icon);
         }
 
+        // A file activation opens only that file; a bare launch may restore
+        // the saved session. SingleInstance.Initial already parses both CLI
+        // arguments and the packaged File activation before XAML starts.
+        var initial = SingleInstance.Initial;
+        window.RestoreSessionOnStartup = !initial.HasPaths;
+        // Restoring a maximized window may activate it. Do this only after
+        // the first-activation handler and launch policy are in place.
+        window.RestoreWindowPlacement();
         window.Activate();
 
-        // Support "Rune.exe <file.pdf> [--page N] [--zoom Z]" — the file path
-        // is how Explorer launches the default handler once file association
-        // lands (M6); --page/--zoom are for scripted testing.
-        string[] commandLine = Environment.GetCommandLineArgs();
-        if (commandLine.Length > 1 && File.Exists(commandLine[1]))
+        try
         {
-            int? page = null;
-            double? zoom = null;
-            for (int i = 2; i < commandLine.Length - 1; i++)
+            if (initial.HasPaths)
             {
-                if (commandLine[i] == "--page" && int.TryParse(commandLine[i + 1], out int p))
-                {
-                    page = p;
-                }
-                if (commandLine[i] == "--zoom" && double.TryParse(commandLine[i + 1], out double z))
-                {
-                    zoom = z;
-                }
+                await window.OpenFromLaunchAsync(initial);
             }
-            await window.LoadDocumentAsync(commandLine[1], page, zoom);
+        }
+        finally
+        {
+            // An activation that arrived during the first document's load must
+            // not change the selected tab under its initial page/zoom override.
+            Volatile.Write(ref _initialActivationComplete, 1);
+            DrainRedirectedActivations();
         }
     }
 }
