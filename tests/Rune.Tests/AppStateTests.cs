@@ -104,6 +104,37 @@ public class AppStateTests
     }
 
     [Fact]
+    public void WindowPlacement_RoundTripsNormalBoundsAndMaximizedState()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "rune-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var placement = new WindowPlacementState(-1500, 100, 1200, 900, true);
+            var store = new AppStateStore(dir);
+            store.Save(new AppState { WindowPlacement = placement });
+
+            Assert.Equal(placement, store.Load().WindowPlacement);
+            Assert.Equal(placement, placement.FitToWorkArea(-1920, 0, 1920, 1080));
+            Assert.Equal(new WindowPlacementState(0, 100, 1200, 800, true),
+                placement.FitToWorkArea(0, 100, 1600, 800));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WindowPlacement_ClampsOffscreenAndOversizedBoundsToAvailableDisplay()
+    {
+        var placement = new WindowPlacementState(3100, -600, 2400, 1300, false);
+        Assert.Equal(new WindowPlacementState(100, 50, 1800, 960, false),
+            placement.FitToWorkArea(100, 50, 1800, 960));
+        Assert.False(new WindowPlacementState(0, 0, 0, 800, false).IsValid);
+        Assert.Null(new AppState().WindowPlacement);
+    }
+
+    [Fact]
     public void Load_CorruptFile_ReturnsFreshState()
     {
         string dir = Path.Combine(Path.GetTempPath(), "rune-test-" + Guid.NewGuid().ToString("N"));
@@ -141,6 +172,7 @@ public class AppStateTests
             var state = new AppStateStore(dir).Load();
 
             Assert.True(state.Settings.SignatureRemoveBackground);
+            Assert.True(state.Settings.OpenExternalFilesInTabs);
             Assert.Equal("Dark", state.Settings.Theme); // the file's own keys still win
         }
         finally

@@ -63,6 +63,9 @@ public sealed partial class MainWindow : Window
         TipLink.Click += (_, _) => SupportReminder.IsOpen = false;
         ApplyTheme(_state.Settings.Theme);
         NightButton.IsChecked = _state.Settings.NightMode;
+        if (sharedState is null) RestoreWindowPlacement();
+        else CaptureWindowPlacement(); // a detached window gets native default placement
+        UpdateTabEdgeHitArea();
 
         // With the theme set to "System", flipping Windows' theme changes
         // ActualTheme without going through ApplyTheme — the caption buttons
@@ -91,6 +94,9 @@ public sealed partial class MainWindow : Window
         VisibilityChanged += (_, _) => UpdateReadingPower();
         AppWindow.Changed += (_, e) =>
         {
+            if (_closed) return;
+            CaptureWindowPlacement();
+            UpdateTabEdgeHitArea();
             if (e.DidPresenterChange || e.DidVisibilityChange || e.DidSizeChange) UpdateReadingPower();
         };
     }
@@ -101,6 +107,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            CaptureWindowPlacement();
             if (_closeApproved || AllDocumentViews().All(v => !v.IsDirty && !v.Viewer.HasPendingText))
             {
                 return;
@@ -219,6 +226,7 @@ public sealed partial class MainWindow : Window
         double scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
         double inset = AppWindow.TitleBar.RightInset / scale;
         TitleBarDragArea.MinWidth = Math.Max(48, inset + 48);
+        UpdateTabEdgeHitArea();
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -232,6 +240,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _sessionRestored = true;
+        CaptureWindowPlacement();
         try
         {
             await RestoreSessionAsync();
@@ -250,8 +259,18 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// A file activation opens its own documents, not the previous session.
+    /// The caller sets this before Activate; a bare launch may restore tabs.
+    /// </summary>
+    internal bool RestoreSessionOnStartup { get; set; } = true;
+
     private async Task RestoreSessionAsync()
     {
+        if (!RestoreSessionOnStartup)
+        {
+            return; // the requested file will establish the tab/home state
+        }
         if (!_state.Settings.RestoreSession)
         {
             UpdateStartPageVisibility();
@@ -303,6 +322,10 @@ public sealed partial class MainWindow : Window
             OpenPaths = openPaths,
             ActiveIndex = Math.Max(0, Tabs.SelectedIndex),
         };
+        if (_windowPlacement is { IsValid: true } placement)
+        {
+            _state.WindowPlacement = placement;
+        }
         _store.Save(_state);
         _thumbnails.Dispose(); // stops the homepage cache's PDFium thread
     }
@@ -411,6 +434,7 @@ public sealed partial class MainWindow : Window
         if (ReferenceEquals(source.DocHost.Content, view)) source.DocHost.Content = null;
         source.Tabs.TabItems.Remove(tab);
         BindView(view);
+        UpdateTabHeightForEdgeHitArea(tab);
         Tabs.TabItems.Insert(Math.Clamp(index, 0, Tabs.TabItems.Count), tab);
         Tabs.SelectedItem = tab;
         if (source.Tabs.TabItems.Count == 0)
@@ -486,6 +510,7 @@ public sealed partial class MainWindow : Window
             Tag = view,
             IconSource = new SymbolIconSource { Symbol = Symbol.Document },
         };
+        UpdateTabHeightForEdgeHitArea(tab);
         Tabs.TabItems.Add(tab);
         if (select)
         {
@@ -1849,7 +1874,8 @@ public sealed partial class MainWindow : Window
             SelectedItem = _state.Settings.Theme,
             MinWidth = 160,
         };
-        var restoreCheck = new CheckBox { Content = "Reopen last session at startup", IsChecked = _state.Settings.RestoreSession };
+        var restoreCheck = new CheckBox { Content = "Reopen last session when started without a file", IsChecked = _state.Settings.RestoreSession };
+        var externalTabsCheck = new CheckBox { Content = "Open files from Explorer as tabs in Rune", IsChecked = _state.Settings.OpenExternalFilesInTabs };
         var sidebarCheck = new CheckBox { Content = "Show the sidebar when a document opens", IsChecked = _state.Settings.SidebarOpenByDefault };
         var thumbsCheck = new CheckBox { Content = "Show recent documents as thumbnails on the start page", IsChecked = _state.Settings.ShowRecentThumbnails };
         var vimCheck = new CheckBox { Content = "Keyboard navigation (j/k scroll, gg/G first/last page, n next hit)", IsChecked = _state.Settings.VimKeys };
@@ -1867,6 +1893,7 @@ public sealed partial class MainWindow : Window
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(themeBox);
         panel.Children.Add(restoreCheck);
+        panel.Children.Add(externalTabsCheck);
         panel.Children.Add(thumbsCheck);
         var readingPanel = new StackPanel { Spacing = 6 };
         readingPanel.Children.Add(reading);
@@ -1921,6 +1948,7 @@ public sealed partial class MainWindow : Window
             _state.Settings.UseHandToolByDefault = reading.SelectedIndex == 0;
             _state.Settings.Theme = themeBox.SelectedItem as string ?? "System";
             _state.Settings.RestoreSession = restoreCheck.IsChecked == true;
+            _state.Settings.OpenExternalFilesInTabs = externalTabsCheck.IsChecked == true;
             _state.Settings.SidebarOpenByDefault = sidebarCheck.IsChecked == true;
             _state.Settings.KeepAwakeWhileReading = awakeCheck.IsChecked == true;
             UpdateReadingPower();
@@ -2977,23 +3005,31 @@ public sealed partial class MainWindow : Window
         if (!File.Exists(path))
         {
             ShowError($"File not found: {path}");
+            UpdateStartPageVisibility();
             return;
         }
-        if (initialZoom is double zoom && !double.IsFinite(zoom)) initialZoom = null;
+        path = Path.GetFullPath(path);
+        if (initialZoom is double zoom && (!double.IsFinite(zoom) || zoom <= 0)) initialZoom = null;
         OpenOrActivate(path, initialZoom);
 
-        // Command-line overrides for scripted testing.
-        if ((initialPage ?? initialZoom) is not null && CurrentView is { } view)
+        // Await the specific tab's in-flight load before the next activation
+        // or initial page/zoom override can change its reading position.
+        if (CurrentView is not { } view ||
+            !string.Equals(view.FilePath, path, StringComparison.OrdinalIgnoreCase))
         {
-            await view.EnsureLoadedAsync(null);
-            if (initialZoom is double z && view.Viewer.Zoom != z)
-            {
-                view.Viewer.SetZoom(z);
-            }
-            if (initialPage is int p)
-            {
-                view.Viewer.GoToPage(p - 1);
-            }
+            return;
+        }
+
+        await view.EnsureLoadedAsync(null);
+        if (!view.IsDocumentLoaded || view.LoadError is not null) return;
+
+        if (initialZoom is double z && view.Viewer.Zoom != z)
+        {
+            view.Viewer.SetZoom(z);
+        }
+        if (initialPage is int p && p > 0)
+        {
+            view.Viewer.GoToPage(p - 1);
         }
     }
 

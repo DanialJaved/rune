@@ -30,7 +30,9 @@ namespace Rune
                     return;
                 }
                 var bounds = area.WorkArea;
-                AppWindow.MoveAndResize(bounds);
+                if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized } presenter)
+                    presenter.Restore();
+                AppWindow.MoveAndResize(bounds, area);
                 if (DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.None)?.IsPrimary != false)
                     throw new InvalidOperationException("Window placement failed");
                 AppWindow.Show(false);

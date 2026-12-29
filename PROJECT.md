@@ -479,8 +479,12 @@ label on 20-odd icon-only buttons.
 # Build
 dotnet build src/Rune.App/Rune.App.csproj -p:Platform=x64
 
-# Run (accepts an optional PDF path; also --page N --zoom Z for scripted tests)
-src/Rune.App/bin/x64/Debug/net10.0-windows10.0.19041.0/win-x64/Rune.exe [file.pdf]
+# Run (accepts PDF paths; also --page N --zoom Z for scripted tests).
+# Explorer opens a tab in the running reader by default. --new-window opts
+# out, as does Settings > Open files from Explorer as tabs in Rune.
+# RUNE_STATE_DIR selects an isolated activation key; use the same path for
+# a multi-launch test. Use absolute PDF paths for activation across processes.
+src/Rune.App/bin/x64/Debug/net10.0-windows10.0.19041.0/win-x64/Rune.exe [file.pdf] [--new-window]
 
 # Test (427 tests)
 dotnet test tests/Rune.Tests/Rune.Tests.csproj
