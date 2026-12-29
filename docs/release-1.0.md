@@ -2,6 +2,10 @@
 
 ## What's new
 
+- Pressing and holding Rune on Home keeps the document hidden until you click. The recent document hover highlight is centred.
+- Press F1 for shortcuts that wrap and switch to a single column in narrow windows. Zoom controls use smaller rounded corners and the hand cursors include multiple display scales.
+- Choose **Support Rune** at the bottom right of Home to leave an optional tip on Ko-fi in your browser. This leaves your reminder preference unchanged.
+
 - Keep the toolbar on one row. In narrower windows, use the three-dot menu for more editing tools. When space gets tight, the menu holds all seven tools and additional reading controls.
 
 - Read single pages or facing spreads, with an optional separate cover. Switch between continuous scrolling and one spread at a time.

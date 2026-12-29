@@ -62,7 +62,7 @@ public sealed partial class PdfViewer
         // Do not disable the ScrollViewer's scroll modes. Unlike an exclusive
         // annotation contact this gesture intentionally changes its offsets.
         _shownCursor = null;
-        ProtectedCursor = HandCursors.Get(true);
+        ProtectedCursor = HandCursors.Get(true, XamlRoot?.RasterizationScale ?? 1);
         e.Handled = true;
         return true;
     }

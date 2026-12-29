@@ -42,7 +42,7 @@ No account, no subscription, no telemetry, no ads. Rune contains no networking c
 - Continuous virtualized scrolling with tile-based progressive rendering: a fast blurry pass first, then a crisp one. It stays steady even while you search and scroll a 1,000-page document at once
 - **Hand** pans the page by default. Right-click a page or press **Shift+F10** to switch to **Select text** or **Highlighter**. Change the default for new tabs under **Settings → Reading**.
 - **Settings → Help and feedback → Feedback / Request a feature** opens a public GitHub issue draft. Review it before submitting. Rune sends no documents or logs.
-- **Settings → Support Rune** links to Ko-fi for optional tips. A dismissible start-page reminder appears at most once a week, starting after seven days. Turn it off there or choose **Don’t remind me again**.
+- Choose **Support Rune** at the bottom right of Home or in Settings to open [Ko-fi](https://ko-fi.com/danialjaved) in your browser. Tips are optional and unlock no features. A dismissible start-page reminder appears at most once a week, starting after seven days. Turn it off in Settings or choose **Don’t remind me again**.
 - Open **Page layout** beside Fit page and Rotate. Choose **Single page** or **Two pages**. Turn off **Continuous scrolling** to read one page or spread at a time. Use the left and right arrows to turn pages. **Show cover separately** pairs pages 2 and 3. Rune remembers the layout for each recent document.
 - Zoom 10–640% at the cursor from a floating pill, plus fit-width, fit-page and rotation. Pinch to zoom on touch and touchpad, `Ctrl` + scroll everywhere else
 - Sidebar (`F9`, open by default) that switches between thumbnails, chapters and bookmarks

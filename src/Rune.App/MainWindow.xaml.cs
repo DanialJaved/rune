@@ -59,7 +59,7 @@ public sealed partial class MainWindow : Window
         {
             if (e.WindowActivationState != WindowActivationState.Deactivated) App.MainWindow = this;
         };
-        TipLink.NavigateUri = SupportUri;
+        TipLink.NavigateUri = HomeSupportLink.NavigateUri = SupportUri;
         TipLink.Click += (_, _) => SupportReminder.IsOpen = false;
         ApplyTheme(_state.Settings.Theme);
         NightButton.IsChecked = _state.Settings.NightMode;
@@ -699,6 +699,14 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private bool _showHome;
 
+    private void HomeHeader_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool compact = e.NewSize.Width < 360;
+        Grid.SetRow(HomeOpenButton, compact ? 1 : 0);
+        HomeOpenButton.Margin = new Thickness(0, compact ? 8 : 0, 0, 0);
+        HomeOpenButton.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+    }
+
     /// <summary>
     /// The wordmark toggles Home. Tabs stay open the whole time, so this is a
     /// view switch, not a close — and clicking any tab also returns you.
@@ -718,7 +726,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Any press on the tab strip leaves Home for that tab.
+    /// Only a press on a document tab leaves Home for that tab.
     ///
     /// <see cref="Tabs_SelectionChanged"/> already clears the flag, but it only
     /// fires when the selection actually changes — so clicking the tab that is
@@ -728,11 +736,17 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void Tabs_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (_showHome && Tabs.TabItems.Count > 0)
+        // The Home button is itself in TabStripHeader. Revealing the reader on
+        // pointer-down would expose the page before Click (even on cancellation).
+        if (!_showHome) return;
+        for (var node = e.OriginalSource as DependencyObject; node != null && node != Tabs;
+             node = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(node))
         {
+            if (node is not TabViewItem tab || tab != Tabs.SelectedItem) continue;
             _showHome = false;
             UpdateStartPageVisibility();
             UpdateToolbarForActive();
+            break;
         }
     }
 
@@ -1990,22 +2004,32 @@ public sealed partial class MainWindow : Window
 
     private void ShortcutsMenuItem_Click(object sender, RoutedEventArgs e) => _ = ShowShortcutsAsync();
 
-    /// <summary>GNOME-style two-column shortcuts window, fed by <see cref="ShortcutCatalog"/>.</summary>
+    /// <summary>Responsive shortcuts window, fed by <see cref="ShortcutCatalog"/>.</summary>
     private async Task ShowShortcutsAsync()
     {
-        // Fixed width rather than MinWidth: a minimum only states what the grid
-        // will not go below, so when the dialog's content area came out narrower
-        // the grid overflowed and the second column's key chips were clipped off
-        // the right edge — the overlay listed half its actions with no keys
-        // beside them. Pinning both this and the dialog's MaxWidth means the
-        // content area is known to be wider than the content.
-        var grid = new Grid { ColumnSpacing = 40, Width = 760 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        // Leave the overlay scrollbar its own gutter, even when expanded.
+        var grid = new Grid { Margin = new Thickness(0, 0, 20, 0), RowSpacing = 20 };
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
         var columns = new[] { new StackPanel { Spacing = 20 }, new StackPanel { Spacing = 20 } };
         Grid.SetColumn(columns[1], 1);
         grid.Children.Add(columns[0]);
         grid.Children.Add(columns[1]);
+        var chips = new List<Border>();
+        grid.SizeChanged += (_, args) =>
+        {
+            double width = args.NewSize.Width;
+            bool wide = width >= 720;
+            grid.ColumnSpacing = wide ? 32 : 0;
+            Grid.SetColumnSpan(columns[0], wide ? 1 : 2);
+            Grid.SetColumnSpan(columns[1], wide ? 1 : 2);
+            Grid.SetColumn(columns[1], wide ? 1 : 0);
+            Grid.SetRow(columns[1], wide ? 0 : 1);
+            double columnWidth = wide ? (width - grid.ColumnSpacing) / 2 : width;
+            foreach (var chip in chips) chip.MaxWidth = columnWidth * 0.55;
+        };
 
         var strongStyle = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"];
         var captionStyle = (Style)Application.Current.Resources["CaptionTextBlockStyle"];
@@ -2020,7 +2044,7 @@ public sealed partial class MainWindow : Window
         {
             int target = weight[0] <= weight[1] ? 0 : 1;
             var panel = new StackPanel { Spacing = 6 };
-            panel.Children.Add(new TextBlock { Text = group.Title, Style = strongStyle });
+            panel.Children.Add(new TextBlock { Text = group.Title, Style = strongStyle, TextWrapping = TextWrapping.Wrap });
             foreach (var shortcut in group.Shortcuts)
             {
                 var row = new Grid { ColumnSpacing = 12 };
@@ -2032,14 +2056,15 @@ public sealed partial class MainWindow : Window
                     Text = shortcut.Name,
                     Style = secondaryTextStyle,
                     VerticalAlignment = VerticalAlignment.Center,
-                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    TextWrapping = TextWrapping.Wrap,
                 };
                 var keys = new Border
                 {
                     Style = keyChipStyle,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock { Text = shortcut.Keys, Style = captionStyle },
+                    Child = new TextBlock { Text = shortcut.Keys, Style = captionStyle, TextWrapping = TextWrapping.Wrap },
                 };
+                chips.Add(keys);
                 Grid.SetColumn(keys, 1);
                 row.Children.Add(name);
                 row.Children.Add(keys);
@@ -2068,6 +2093,7 @@ public sealed partial class MainWindow : Window
         // column. Overriding the resource on this instance is the supported way
         // to widen one dialog without touching every other.
         dialog.Resources["ContentDialogMaxWidth"] = 880.0;
+        dialog.Resources["ContentDialogMinWidth"] = 0.0;
         await ShowDialogAsync(dialog);
     }
 

@@ -80,14 +80,14 @@
         <Path Style="{StaticResource ReaderGlyph}" Stroke="{Binding}" Data="M4.5 3Q4.5 2 5.5 2H14.5Q15.5 2 15.5 3V18L10 14 4.5 18Z" />
     </DataTemplate>
 
-    <!-- Flat square icon button (GNOME headerbar button proportions). -->
+    <!-- Use the native WinUI corner radius for toolbar hover and selection. -->
     <Style x:Key="IconButtonStyle" TargetType="Button">
         <Setter Property="Width" Value="{StaticResource IconButtonSize}" />
         <Setter Property="Height" Value="{StaticResource IconButtonSize}" />
         <Setter Property="Padding" Value="0" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderThickness" Value="0" />
-        <Setter Property="CornerRadius" Value="{StaticResource RadiusMedium}" />
+        <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
@@ -98,7 +98,7 @@
         <Setter Property="Padding" Value="0" />
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderThickness" Value="0" />
-        <Setter Property="CornerRadius" Value="{StaticResource RadiusMedium}" />
+        <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>

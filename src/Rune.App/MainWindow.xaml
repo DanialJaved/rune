@@ -446,20 +446,25 @@
                 VerticalContentAlignment="Stretch" />
 
             <!-- Start page: recent documents grid (GNOME Papers recent view) -->
-            <Grid x:Name="StartPage" Padding="32,24,32,0">
+            <Grid x:Name="StartPage" Padding="16,16,16,0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <Grid Grid.Row="0" MaxWidth="936" Margin="0,0,0,16">
+                <Grid Grid.Row="0" MaxWidth="936" Margin="0,0,0,16" SizeChanged="HomeHeader_SizeChanged">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
                     <TextBlock
                         x:Name="RecentsHeader"
-                        Text="Recent documents"
+                        Text="Recent documents" TextWrapping="Wrap"
                         VerticalAlignment="Center"
                         Style="{StaticResource SubtitleTextBlockStyle}" />
                     <Button
-                        HorizontalAlignment="Right"
+                        x:Name="HomeOpenButton" HorizontalAlignment="Right"
                         Click="OpenButton_Click"
                         Style="{StaticResource AccentButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="8">
@@ -479,7 +484,7 @@
                         ItemClick="RecentThumbs_ItemClick">
                         <GridView.ItemTemplate>
                             <DataTemplate x:DataType="controls:RecentCard">
-                                <StackPanel Width="168" Margin="0,0,8,8" Spacing="6" RightTapped="RecentCard_RightTapped">
+                                <StackPanel Width="168" Margin="4" Spacing="6" RightTapped="RecentCard_RightTapped">
                                     <Grid Width="168" Height="212" Style="{StaticResource CardSurfaceStyle}">
                                         <FontIcon
                                             Glyph="&#xEA90;"
@@ -529,6 +534,11 @@
                         HorizontalAlignment="Center"
                         Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
                 </StackPanel>
+                <HyperlinkButton Grid.Row="2" x:Name="HomeSupportLink"
+                    Content="Support Rune" HorizontalAlignment="Right" Margin="0,6,0,10"
+                    AutomationProperties.Name="Support Rune on Ko-fi"
+                    AutomationProperties.HelpText="Leave an optional tip in your browser"
+                    ToolTipService.ToolTip="Leave an optional tip on Ko-fi (opens in your browser)" />
                 <InfoBar Grid.Row="1" x:Name="SupportReminder" VerticalAlignment="Bottom"
                          HorizontalAlignment="Center" Margin="0,0,0,18" MaxWidth="720"
                          Title="Enjoying Rune?" Message="Optional tips help keep Rune free and open source.">
@@ -575,16 +585,17 @@
             <Border
                 x:Name="ZoomPill"
                 Style="{StaticResource OverlayPillStyle}"
+                CornerRadius="{StaticResource RadiusMedium}"
                 Visibility="Collapsed"
                 HorizontalAlignment="Right"
                 VerticalAlignment="Bottom"
                 Margin="0,0,16,16"
                 Height="{StaticResource ZoomPillHeight}"
-                Padding="2,0">
+                Padding="1,0">
                 <StackPanel Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
                     <Button
                         x:Name="ZoomOutButton"
-                        Style="{StaticResource PillButtonStyle}"
+                        Style="{StaticResource PillButtonStyle}" CornerRadius="{StaticResource RadiusSmall}"
                         Click="ZoomOutButton_Click"
                         IsEnabled="False"
                         AutomationProperties.Name="Zoom out" ToolTipService.ToolTip="Zoom out (Ctrl+Minus)">
@@ -597,7 +608,7 @@
                         Height="{StaticResource TouchTargetMin}"
                         MinWidth="56"
                         Padding="6,0"
-                        CornerRadius="20"
+                        CornerRadius="{StaticResource RadiusSmall}"
                         IsEnabled="False"
                         AutomationProperties.Name="Zoom level" ToolTipService.ToolTip="Zoom level">
                         <StackPanel Orientation="Horizontal" Spacing="6">
@@ -627,7 +638,7 @@
                     </Button>
                     <Button
                         x:Name="ZoomInButton"
-                        Style="{StaticResource PillButtonStyle}"
+                        Style="{StaticResource PillButtonStyle}" CornerRadius="{StaticResource RadiusSmall}"
                         Click="ZoomInButton_Click"
                         IsEnabled="False"
                         AutomationProperties.Name="Zoom in" ToolTipService.ToolTip="Zoom in (Ctrl+Plus)">

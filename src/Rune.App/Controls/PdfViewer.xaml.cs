@@ -2882,7 +2882,7 @@ public sealed partial class PdfViewer : UserControl
             if (palm)
             {
                 _shownCursor = null;
-                ProtectedCursor = HandCursors.Get(_pan != null);
+                ProtectedCursor = HandCursors.Get(_pan != null, XamlRoot?.RasterizationScale ?? 1);
             }
             else ShowCursor(shape ?? CursorFor(ActiveTool));
             return;
