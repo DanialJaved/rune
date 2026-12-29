@@ -11,6 +11,6 @@
 
 ## Local review only
 
-Build the portable and Store artifacts using PROJECT.md sections 8 and 8b with `-p:RuntimeFrameworkVersion=10.0.16` on restore, publish and build. Use PDFium 162.0.8244. Its form editor handles Ctrl+A through key down. Never distribute a diagnostic build. The portable ZIP is unsigned. The Store signs accepted uploads.
+Build the portable and Store artifacts using PROJECT.md sections 8 and 8b with the app's .NET 10.0.16 runtime reference. Use PDFium 162.0.8244. Its form editor handles Ctrl+A through key down. Never distribute a diagnostic build. The portable ZIP is unsigned. The Store signs accepted uploads.
 
 Before release, review the live listing, refresh screenshots, publish the revised privacy policy with approval, and check clean installation, upgrade and Explorer file association on a Store test system. Check real middle-button dragging (#15), portrait rendering (#17), the topmost tab pixels (#21), touchpad pinch release (#23), touch, pen and native ARM64. Repeat mixed-content long sessions, printing, presentation idle and cross-reader editing checks. Keep release approval separate from testing.

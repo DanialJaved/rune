@@ -93,6 +93,8 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Set the self-contained runtime without overriding the Windows SDK reference pack. -->
+    <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="10.0.16" />
     <ProjectReference Include="..\Rune.Engine\Rune.Engine.csproj" />
   </ItemGroup>
 
