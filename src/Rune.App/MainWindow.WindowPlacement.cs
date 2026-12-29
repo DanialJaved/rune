@@ -27,7 +27,11 @@ public sealed partial class MainWindow
         }
 
         var area = display.WorkArea;
-        var placement = saved.FitToWorkArea(area.X, area.Y, area.Width, area.Height);
+        var bounds = display.OuterBounds;
+        // WorkArea.X/Y are relative to the display, while AppWindow.Position
+        // and MoveAndResize(RectInt32) use virtual-screen coordinates.
+        var placement = saved.FitToWorkArea(bounds.X + area.X, bounds.Y + area.Y,
+            area.Width, area.Height);
         AppWindow.MoveAndResize(new RectInt32(placement.X, placement.Y, placement.Width, placement.Height));
         _state.WindowPlacement = placement;
         if (placement.Maximized)
