@@ -12,15 +12,10 @@ public readonly record struct PageAnchor(int PageIndex, double LocalX, double Lo
 /// <summary>
 /// Keeps a chosen point stationary on screen across a zoom change.
 ///
-/// The naive approach — scale the scroll offset by the zoom ratio — is wrong,
-/// because <see cref="PageLayout"/> is affine rather than a pure scale:
-/// <see cref="PageLayout.Margin"/> and <see cref="PageLayout.PageGap"/> are
-/// constant DIPs that do not grow with zoom, pages are centred horizontally
-/// inside the viewport width, and a document shorter than the viewport is
-/// centred vertically too. Multiplying a document coordinate by the zoom ratio
-/// therefore mis-scales all of those constants, and because the gap is added
-/// once per page the error accumulates with page index — zoom drifts a little
-/// on page 1 and badly on page 400.
+/// A raw scroll-offset scale is wrong when viewport padding and centring
+/// are involved. Page size and spacing scale with zoom, but the viewport
+/// remains fixed; its minimum canvas dimensions can switch which term
+/// determines the layout width and height.
 ///
 /// Capturing the anchor in page space sidesteps the whole problem: the page
 /// rectangle is looked up fresh from the new layout, so margins, gaps and
@@ -52,6 +47,27 @@ public static class ZoomAnchor
             (documentX - rect.X) / layout.Zoom,
             (documentY - rect.Y) / layout.Zoom);
     }
+
+    /// <summary>
+    /// Captures the page point visible under a viewport point in the native
+    /// optical preview. Both scroll offset AND viewport point are relative to
+    /// the optically scaled document; divide their sum by the native factor.
+    /// </summary>
+    public static PageAnchor CaptureOpticalPreview(PageLayout layout,
+        double scrollX, double scrollY, double viewportX, double viewportY, double nativeFactor)
+        => Capture(layout, scrollX / nativeFactor, scrollY / nativeFactor,
+            viewportX / nativeFactor, viewportY / nativeFactor);
+
+    /// <summary>
+    /// Native factors multiply the currently committed layout zoom. Restrict
+    /// the preview to the absolute document limits. ScrollViewer's minimum
+    /// supported factor is 0.1; a narrower range per gesture is preferable
+    /// to previewing a zoom that cannot be committed.
+    /// </summary>
+    public static (float MinFactor, float MaxFactor) OpticalPreviewLimits(
+        double committedZoom, double minZoom, double maxZoom)
+        => ((float)Math.Clamp(minZoom / committedZoom, 0.1, 1.0),
+            (float)Math.Clamp(maxZoom / committedZoom, 1.0, 6.4));
 
     /// <summary>
     /// The scroll offsets that put <paramref name="anchor"/> back under

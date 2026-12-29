@@ -8,8 +8,12 @@ namespace Rune.Engine;
 /// </summary>
 public sealed class PageLayout
 {
+    // Spacing is expressed in PDF points, so the compositor's optical pinch
+    // and the rebuilt layout scale it by exactly the same amount.
     public const double PageGap = 16;
     public const double Margin = 24;
+    public double ScaledPageGap => PageGap * Zoom;
+    public double ScaledMargin => Margin * Zoom;
 
     private readonly DipRect[] _pageRects;
 
@@ -36,17 +40,17 @@ public sealed class PageLayout
         {
             maxWidth = Math.Max(maxWidth, RotatedWidth(pageSizesPoints[i]) * zoom);
         }
-        TotalWidth = Math.Max(maxWidth + 2 * Margin, minViewportWidth);
+        TotalWidth = Math.Max(maxWidth + 2 * ScaledMargin, minViewportWidth);
 
-        double y = Margin;
+        double y = ScaledMargin;
         for (int i = 0; i < pageSizesPoints.Count; i++)
         {
             double width = RotatedWidth(pageSizesPoints[i]) * zoom;
             double height = RotatedHeight(pageSizesPoints[i]) * zoom;
             _pageRects[i] = new DipRect((TotalWidth - width) / 2, y, width, height);
-            y += height + PageGap;
+            y += height + ScaledPageGap;
         }
-        double contentHeight = pageSizesPoints.Count > 0 ? y - PageGap + Margin : 2 * Margin;
+        double contentHeight = pageSizesPoints.Count > 0 ? y - ScaledPageGap + ScaledMargin : 2 * ScaledMargin;
 
         // When the whole document is shorter than the viewport (far zoom-out),
         // grow the layout to fill it and center the pages vertically — a canvas
@@ -102,7 +106,7 @@ public sealed class PageLayout
         while (lo < hi)
         {
             int mid = (lo + hi) / 2;
-            if (_pageRects[mid].Bottom + PageGap <= y)
+            if (_pageRects[mid].Bottom + ScaledPageGap <= y)
             {
                 lo = mid + 1;
             }
