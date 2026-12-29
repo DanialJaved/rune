@@ -910,6 +910,7 @@ public sealed partial class MainWindow : Window
         if (viewer.ActiveTool == AnnotationTool.Signature)
         {
             SetActiveTool(AnnotationTool.None);
+            return;
         }
         SyncToolButtons(viewer.ActiveTool);
         ShowToolOptions(AnnotationTool.Signature);

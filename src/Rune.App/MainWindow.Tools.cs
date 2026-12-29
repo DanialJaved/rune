@@ -102,7 +102,17 @@ public sealed partial class MainWindow
         var caption = (Style)Application.Current.Resources["CaptionTextBlockStyle"];
         var secondary = (Style)Application.Current.Resources["SecondaryTextStyle"];
 
-        var panel = new ToolPanel { Flyout = new Flyout { OverlayInputPassThroughElement = AnnotationToolsPanel }, Anchor = anchor, Swatches = [] };
+        // Pen/highlighter panels are tied to armed tools. Pass their overlay
+        // clicks through to the toolbar so a second click deactivates them.
+        // Sign is a browse-only panel until a signature is picked. Keep its
+        // normal light-dismiss behavior so clicking Sign again closes it
+        // rather than consuming the dismiss and immediately opening it again.
+        var flyout = new Flyout();
+        if (tool != AnnotationTool.Signature)
+        {
+            flyout.OverlayInputPassThroughElement = EditTools;
+        }
+        var panel = new ToolPanel { Flyout = flyout, Anchor = anchor, Swatches = [] };
 
         // ---- Signature has its own panel entirely ----
         if (tool == AnnotationTool.Signature)

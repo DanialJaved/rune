@@ -222,7 +222,7 @@
                  the gap would leave the cluster visibly off-centre in the
                  window. Overlaying and centring across the whole row puts it
                  where the eye expects. -->
-            <StackPanel x:Name="AnnotationToolsPanel"
+            <StackPanel
                 Grid.Column="0"
                 Grid.ColumnSpan="12"
                 Orientation="Horizontal"
