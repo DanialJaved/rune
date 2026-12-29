@@ -1,3 +1,4 @@
+using Rune.Engine;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -19,6 +20,8 @@ public sealed class RecentFile
     public int PageIndex { get; set; }
     public double Zoom { get; set; }
     public int Rotation { get; set; }
+    public bool Paged { get; set; }
+    public ReadingLayout LayoutMode { get; set; }
     public double ScrollFraction { get; set; }
 
     /// <summary>User bookmarks (Ctrl+B); old state files deserialize to empty.</summary>
@@ -35,6 +38,19 @@ public sealed class SessionState
 /// <summary>User preferences, persisted with the rest of the app state.</summary>
 public sealed class AppSettings
 {
+    public bool WeeklySupportReminder { get; set; } = true;
+    public DateTime SupportIntervalStartUtc { get; set; } = DateTime.UtcNow;
+
+    public bool TryShowSupportReminder(DateTime nowUtc)
+    {
+        if (nowUtc < SupportIntervalStartUtc) SupportIntervalStartUtc = nowUtc;
+        if (!WeeklySupportReminder || nowUtc - SupportIntervalStartUtc < TimeSpan.FromDays(7)) return false;
+        SupportIntervalStartUtc = nowUtc;
+        return true;
+    }
+
+    public bool UseHandToolByDefault { get; set; } = true;
+
     /// <summary>"System", "Light", or "Dark".</summary>
     public string Theme { get; set; } = "System";
 
@@ -44,8 +60,14 @@ public sealed class AppSettings
     /// <summary>Reopen last session's tabs on launch.</summary>
     public bool RestoreSession { get; set; } = true;
 
+    /// <summary>Route files opened from Explorer to tabs in the running instance.</summary>
+    public bool OpenExternalFilesInTabs { get; set; } = true;
+
     /// <summary>Enable j/k/g/G-style navigation keys.</summary>
     public bool VimKeys { get; set; } = true;
+
+    /// <summary>Hold the middle mouse button and drag to pan the document.</summary>
+    public bool MiddleMouseDragScroll { get; set; } = true;
 
     // AutoCheckUpdates / LastUpdateCheckUtc used to live here. Rune no longer
     // updates itself — the Store does — so both are gone. Existing state.json
@@ -57,6 +79,8 @@ public sealed class AppSettings
 
     /// <summary>Open the sidebar (thumbnails/chapters/bookmarks) when a document loads.</summary>
     public bool SidebarOpenByDefault { get; set; } = true;
+
+    public bool KeepAwakeWhileReading { get; set; }
 
     /// <summary>Ink pen color as #RRGGBB (default red).</summary>
     /// <remarks>
@@ -160,19 +184,44 @@ public sealed class ToolStyle
 /// <summary>The whole persisted app state (one JSON file).</summary>
 public sealed class AppState
 {
+    // Only retained when the user explicitly chooses to keep bookmarks while clearing history.
+    public Dictionary<string, List<BookmarkEntry>> SavedBookmarks { get; set; } = [];
+
     public List<RecentFile> Recents { get; set; } = [];
     public SessionState Session { get; set; } = new();
     public AppSettings Settings { get; set; } = new();
+
+    /// <summary>Last normal window bounds and whether it was maximized.</summary>
+    public WindowPlacementState? WindowPlacement { get; set; }
 
     public const int MaxRecents = 30;
 
     public RecentFile? FindRecent(string path) =>
         Recents.FirstOrDefault(r => string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
 
+    public List<BookmarkEntry> BookmarksFor(string path) =>
+        FindRecent(path)?.Bookmarks ??
+        SavedBookmarks.FirstOrDefault(pair => StringComparer.OrdinalIgnoreCase.Equals(pair.Key, path)).Value ?? [];
+
+    public bool RelocateRecent(string from, string to)
+    {
+        if (FindRecent(from) is not { } entry || FindRecent(to) != null ||
+            SavedBookmarks.Keys.Any(k => StringComparer.OrdinalIgnoreCase.Equals(k, to))) return false;
+        entry.Path = to;
+        entry.DisplayName = Path.GetFileName(to);
+        for (int i = 0; i < Session.OpenPaths.Count; i++)
+            if (StringComparer.OrdinalIgnoreCase.Equals(Session.OpenPaths[i], from)) Session.OpenPaths[i] = to;
+        return true;
+    }
+
     /// <summary>Records/updates a file's position and moves it to the top of recents.</summary>
-    public void Remember(string path, string displayName, int pageIndex, double zoom, int rotation, double scrollFraction)
+    public void Remember(string path, string displayName, int pageIndex, double zoom, int rotation, double scrollFraction,
+        ReadingLayout layoutMode = ReadingLayout.Single, bool paged = false)
     {
         var existing = FindRecent(path);
+        var savedKey = SavedBookmarks.Keys.FirstOrDefault(k => string.Equals(k, path, StringComparison.OrdinalIgnoreCase));
+        List<BookmarkEntry>? saved = null;
+        if (savedKey != null) SavedBookmarks.Remove(savedKey, out saved);
         Recents.RemoveAll(r => string.Equals(r.Path, path, StringComparison.OrdinalIgnoreCase));
         Recents.Insert(0, new RecentFile
         {
@@ -182,8 +231,10 @@ public sealed class AppState
             PageIndex = pageIndex,
             Zoom = zoom,
             Rotation = rotation,
+            LayoutMode = layoutMode,
+            Paged = paged,
             ScrollFraction = scrollFraction,
-            Bookmarks = existing?.Bookmarks ?? [],
+            Bookmarks = existing?.Bookmarks ?? saved ?? [],
         });
         TrimRecents();
     }
@@ -206,8 +257,14 @@ public sealed class AppState
     }
 
     /// <summary>Forgets every recent file, and the session that referenced them.</summary>
-    public void ForgetAllRecents()
+    public void ForgetAllRecents(bool keepBookmarks = false)
     {
+        if (keepBookmarks)
+        {
+            foreach (var recent in Recents.Where(r => r.Bookmarks.Count > 0))
+                SavedBookmarks[recent.Path] = recent.Bookmarks;
+        }
+        else SavedBookmarks.Clear();
         Recents.Clear();
         Session.OpenPaths.Clear();
     }

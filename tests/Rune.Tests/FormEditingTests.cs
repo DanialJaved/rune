@@ -149,20 +149,18 @@ public class FormEditingTests
     {
         using var doc = OpenWithTypedName("Abcd");
 
-        // As a control character. FORM_OnKeyDown(A, ctrl) is refused, which is
-        // the trap: the obvious routing looks right and does nothing.
-        Assert.True(doc.FormChar(0, 1, PdfDocument.FormModifiers.Control));
+        Assert.True(doc.FormKeyDown(0, 0x41, PdfDocument.FormModifiers.Control));
         doc.FormChar(0, 'X');
 
         Assert.Equal("X", ValueAfterCommit(doc));
     }
 
     [Fact]
-    public void ControlA_AsAKeyCode_IsRefused()
+    public void ControlA_AsAControlCharacter_IsRefused()
     {
         using var doc = OpenWithTypedName("Abcd");
 
-        Assert.False(doc.FormKeyDown(0, 0x41, PdfDocument.FormModifiers.Control));
+        Assert.False(doc.FormChar(0, 1, PdfDocument.FormModifiers.Control));
         doc.FormChar(0, 'X');
 
         Assert.Equal("AbcdX", ValueAfterCommit(doc));

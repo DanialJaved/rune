@@ -1,6 +1,7 @@
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Geometry;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml;
 using Rune.Engine;
 using Rune.Styles;
 using Windows.Foundation;
@@ -33,6 +34,63 @@ public sealed partial class PdfViewer
     /// points), and which kind it is.
     /// </summary>
     private (int Page, int Index, Rect Local, StampKind Kind)? _selected;
+
+    private Rect? _pictureOriginal;
+    private CanvasBitmap? _picturePreview;
+    private int _previewVersion;
+
+    private async void BeginPicturePreview()
+    {
+        if (_selected is not { Kind: StampKind.Image } item || _document is not { } document ||
+            _picturePreview != null) return;
+        int version = ++_previewVersion;
+        try
+        {
+            var image = await _scheduler.RunAsync(PdfWorkPriority.Interactive,
+                () => document.TryReadStampImage(item.Page, item.Index));
+            if (version != _previewVersion || image == null || document != _document) return;
+            _picturePreview = CreatePicturePreview(image.Bgra, image.Width, image.Height, _rotation);
+            Canvas.Invalidate();
+        }
+        catch (Exception ex) { Rune.Services.ErrorLog.Default.Write("Picture preview", ex); }
+    }
+
+    private bool ReviewPicture(Rect before)
+    {
+        if (_selected is not { Kind: StampKind.Image } item) return false;
+        _resizeCorner = -1;
+        _draggingStamp = false;
+        _pictureOriginal ??= before;
+        if (_pictureOriginal.Value.Equals(item.Local)) EndPicturePreview();
+        else PictureActions.Visibility = Visibility.Visible;
+        Canvas.Invalidate();
+        return true;
+    }
+
+    private void EndPicturePreview()
+    {
+        _previewVersion++;
+        _picturePreview?.Dispose();
+        _picturePreview = null;
+        _pictureOriginal = null;
+        PictureActions.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplyPicture_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pictureOriginal is not { } before || _selected is not { } item) return;
+        EndPicturePreview();
+        if (item.Local.Width == before.Width && item.Local.Height == before.Height) CommitStampDrag();
+        else CommitStampResize();
+    }
+
+    private void CancelPicture_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pictureOriginal is { } before && _selected is { } item)
+            _selected = (item.Page, item.Index, before, item.Kind);
+        EndPicturePreview();
+        Canvas.Invalidate();
+    }
 
     private bool _draggingStamp;
     private Point _stampDragStart;
@@ -71,7 +129,7 @@ public sealed partial class PdfViewer
     private bool IsResizingStamp => _resizeCorner >= 0;
 
     /// <summary>True while something placed is selected, so Esc and Delete can be claimed.</summary>
-    public bool HasSelectedObject => _selected is not null;
+    public bool HasSelectedObject => _selected is not null || _highlight is not null;
 
     /// <summary>FPDF_ANNOT_SUBTYPE_STAMP.</summary>
     private const int StampSubtype = 13;
@@ -112,10 +170,12 @@ public sealed partial class PdfViewer
     /// <summary>Drops the selection. Returns true when there was one, so Esc can be consumed.</summary>
     public bool ClearObjectSelection()
     {
+        if (ClearHighlight()) return true;
         if (_selected is null)
         {
             return false;
         }
+        EndPicturePreview();
         _selected = null;
         _draggingStamp = false;
         _resizeCorner = -1;
@@ -143,16 +203,14 @@ public sealed partial class PdfViewer
 
         // Dragging the current selection takes priority: no round-trip, and it
         // keeps the grab responsive on the very first move.
-        if (_selected is { } selected)
+        if (_selected is { } selected && _layout.ContainsPage(selected.Page))
         {
-            int page = _layout.PageAt(docPoint.Y);
+            int page = selected.Page;
             var local = ToPageLocal(page, docPoint);
 
             // Handles are checked before the body: they overlap the corners, and
             // a press there means resize, not move.
-            int corner = page == selected.Page
-                ? HitTestStampHandle(selected.Local, local, touch)
-                : -1;
+            int corner = HitTestStampHandle(selected.Local, local, touch);
             if (corner >= 0)
             {
                 _resizeCorner = corner;
@@ -166,6 +224,7 @@ public sealed partial class PdfViewer
                     2 => new Point(selected.Local.X, selected.Local.Y),
                     _ => new Point(selected.Local.Right, selected.Local.Y),
                 };
+                BeginPicturePreview();
                 BeginExclusiveGesture(pointer);
                 return true;
             }
@@ -176,17 +235,19 @@ public sealed partial class PdfViewer
             var body = new Rect(
                 selected.Local.X - slop, selected.Local.Y - slop,
                 selected.Local.Width + (slop * 2), selected.Local.Height + (slop * 2));
-            if (page == selected.Page && body.Contains(new Point(local.X, local.Y)))
+            if (body.Contains(new Point(local.X, local.Y)))
             {
                 _draggingStamp = true;
                 _dragBefore = selected.Local;
                 _stampDragStart = docPoint;
                 _stampDragOffset = new Point(local.X - selected.Local.X, local.Y - selected.Local.Y);
+                BeginPicturePreview();
                 BeginExclusiveGesture(pointer);
                 return true;
             }
         }
 
+        if (_pictureOriginal != null) return true;
         SelectStampAt(docPoint, TouchSlopPt(touch));
 
         // Never consume the press itself. The hit-test is asynchronous, so
@@ -202,7 +263,7 @@ public sealed partial class PdfViewer
             return;
         }
 
-        int page = _layout.PageAt(docPoint.Y);
+        int page = _layout.PageAt(docPoint.X, docPoint.Y);
         var local = ToPageLocal(page, docPoint);
 
         // The kind comes back on the same hop as the hit test. Asking for it
@@ -311,18 +372,20 @@ public sealed partial class PdfViewer
         }
         else
         {
-            // Width drives; height follows the original aspect, then whichever
-            // of the two runs out of room first pulls the other back.
-            height = Math.Min(width / Math.Max(1e-6, _resizeAspect), roomY);
-            width = height * _resizeAspect;
+            double ratio = _resizeAspect;
+            double dy = Math.Abs(local.Y - _resizeAnchor.Y);
+            double projected = (width * ratio + dy) / (ratio * ratio + 1);
+            height = Math.Min(Math.Max(MinStampPt / Math.Min(1, ratio), projected), Math.Min(roomY, roomX / ratio));
+            width = height * ratio;
+            if (width <= 0 || height <= 0) return;
         }
 
-        width = Math.Max(MinStampPt, width);
-        height = Math.Max(MinStampPt, height);
+        if (isText)
+        {
+            width = Math.Max(MinStampPt, width);
+            height = Math.Max(MinStampPt, height);
+        }
 
-        // The rect grows away from the anchor, in whichever direction the
-        // pointer went. A text box grows only sideways, so its top edge stays
-        // where it was rather than chasing the pointer up the page.
         double x = local.X >= _resizeAnchor.X ? _resizeAnchor.X : _resizeAnchor.X - width;
         double y = isText
             ? selected.Local.Y
@@ -517,6 +580,7 @@ public sealed partial class PdfViewer
     /// <summary>Removes the selected object, reusing the eraser's capture-then-remove path.</summary>
     public void DeleteSelectedObject()
     {
+        if (_highlight is { } hit) { ApplyHighlight(hit, null); return; }
         if (_selected is { } selected && _layout is not null)
         {
             // The eraser hit-tests from a document point, so the object's centre
@@ -537,7 +601,7 @@ public sealed partial class PdfViewer
     /// </summary>
     private void DrawStampSelection(CanvasDrawingSession session)
     {
-        if (_selected is not { } selected || _layout is null)
+        if (_selected is not { } selected || _layout is null || !_layout.ContainsPage(selected.Page))
         {
             return;
         }
@@ -546,7 +610,10 @@ public sealed partial class PdfViewer
         var box = HighlightRect(selected.Page, pageRect, new TextRect(
             selected.Local.X, selected.Local.Y, selected.Local.Width, selected.Local.Height));
 
-        session.FillRectangle(box, RuneColors.SelectedStampWash(_nightMode));
+        if (_picturePreview is { } preview && (_pictureOriginal != null || _draggingStamp || IsResizingStamp))
+            session.DrawImage(preview, box, preview.Bounds, 0.9f);
+        else if (selected.Kind == StampKind.Text)
+            session.FillRectangle(box, RuneColors.SelectedStampWash(_nightMode));
         session.DrawRectangle(box, RuneColors.SelectedStampBorder(_nightMode), 1.5f,
             new CanvasStrokeStyle { DashStyle = CanvasDashStyle.Dash });
 

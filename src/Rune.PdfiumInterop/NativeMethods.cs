@@ -267,6 +267,9 @@ internal static partial class NativeMethods
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr FPDF_CreateNewDocument();
 
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern IntPtr FPDFPage_New(IntPtr document, int index, double width, double height);
+
     /// <summary>The buffer must stay valid (pinned) for the whole life of the returned document.</summary>
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern IntPtr FPDF_LoadMemDocument64(IntPtr dataBuf, UIntPtr size, [MarshalAs(UnmanagedType.LPStr)] string? password);
@@ -736,6 +739,21 @@ internal static partial class NativeMethods
     /// <summary>The /Flags of the font descriptor, or -1. See PDF 32000-1 table 123.</summary>
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int FPDFFont_GetFlags(IntPtr font);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ImageMatrix
+    {
+        public float A, B, C, D, E, F;
+    }
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int FPDFPageObj_GetMatrix(IntPtr obj, out ImageMatrix matrix);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int FPDFPageObj_SetMatrix(IntPtr obj, in ImageMatrix matrix);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int FPDFImageObj_GetImagePixelSize(IntPtr obj, out uint width, out uint height);
 
     /// <summary>
     /// The image's own decoded bitmap, at its native pixel size and ignoring the

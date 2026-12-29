@@ -12,6 +12,20 @@ public class PdfDocumentTests
     }
 
     [Fact]
+    public void EmptyPageTreeIsRejectedAndReleasesFile()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.Copy(CorpusPath("empty.pdf"), path, overwrite: true);
+            var error = Assert.Throws<PdfiumException>(() => PdfDocument.Open(path));
+            Assert.Contains("no pages", error.Message);
+            using var exclusive = File.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void Open_ValidPdf_ReportsPageCountAndSizes()
     {
         using var doc = PdfDocument.Open(CorpusPath("hello.pdf"));

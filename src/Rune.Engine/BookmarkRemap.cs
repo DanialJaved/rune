@@ -22,10 +22,6 @@ public static class BookmarkRemap
     public static int AfterInsert(int page, int insertAt, int count)
         => page >= insertAt ? page + count : page;
 
-    /// <summary>New index of a page after a move (see <see cref="MovePermutation"/>).</summary>
-    public static int AfterMove(int page, int pageCount, IReadOnlyList<int> movedPages, int destIndex)
-        => MovePermutation(pageCount, movedPages, destIndex)[page];
-
     /// <summary>
     /// old-index → new-index map for moving <paramref name="movedPages"/>
     /// (order preserved) so the block starts at <paramref name="destIndex"/>

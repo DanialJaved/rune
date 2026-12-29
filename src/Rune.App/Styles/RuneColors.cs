@@ -41,11 +41,11 @@ internal static class RuneColors
 
     /// <summary>Inactive search hit.</summary>
     public static Color Search(bool night) =>
-        night ? Color.FromArgb(130, 200, 160, 0) : Color.FromArgb(110, 255, 210, 0);
+        night ? Color.FromArgb(96, 95, 183, 255) : Color.FromArgb(72, 50, 163, 245);
 
     /// <summary>The search hit currently stepped to.</summary>
     public static Color ActiveSearch(bool night) =>
-        night ? Color.FromArgb(170, 255, 150, 40) : Color.FromArgb(150, 255, 140, 0);
+        night ? Color.FromArgb(170, 65, 171, 255) : Color.FromArgb(140, 0, 139, 231);
 
     // ---- Selected signature ----
 

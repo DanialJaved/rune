@@ -5,12 +5,7 @@ namespace Rune.Tests;
 /// <summary>
 /// Zoom must keep the point under the cursor stationary.
 ///
-/// The bug these tests exist for: the viewer used to scale the scroll offset by
-/// the zoom ratio, which silently assumes document space scales purely with
-/// zoom. It doesn't — PageLayout's Margin and PageGap are constant DIPs and
-/// pages are centred — so the error accumulated once per page gap and the view
-/// drifted further the deeper into the document you were.
-/// <see cref="OldPureScaleFormula_DriftsDeepInTheDocument"/> pins that down.
+/// Centring changes when a page grows wider than the viewport.
 /// </summary>
 public class ZoomAnchorTests
 {
@@ -132,46 +127,44 @@ public class ZoomAnchorTests
         Assert.True(double.IsFinite(x) && double.IsFinite(y));
     }
 
-    /// <summary>
-    /// Characterizes the bug this work fixes. The old code scaled the raw
-    /// scroll offset by the zoom ratio; this reproduces that formula and shows
-    /// it drifts by tens of DIPs deep in a document — far past anything a user
-    /// would call "following the cursor".
-    /// </summary>
-    [Fact]
-    public void OldPureScaleFormula_DriftsDeepInTheDocument()
+    [Theory]
+    [InlineData(0.1, 4.0)]
+    [InlineData(2.0, 0.125)]
+    [InlineData(1.6, 2.5)]
+    public void Pinch_PreservesPreviewAcrossPageBoundaries(double zoom, double factor)
     {
-        const double fromZoom = 1.0, toZoom = 2.0;
-        const double viewportX = 640, viewportY = 380;
-        const double localX = 300, localY = 400;
+        var before = Layout(zoom, pages: 58, w: 720, h: 540);
+        var after = Layout(zoom * factor, pages: 58, w: 720, h: 540);
+        var page = before.GetPageRect(40);
+        double x = ViewportW / 2, y = ViewportH / 2;
+        var viewport = new DipRect((page.X + page.Width / 2) * factor - x,
+            (page.Bottom - 10 * zoom) * factor - y, ViewportW, ViewportH);
+        var anchor = ViewerGeometry.PinchAnchor(before, viewport, factor);
+        Assert.Equal(40, anchor.PageIndex);
+        Assert.Equal(360, anchor.LocalX, 6);
+        Assert.Equal(530, anchor.LocalY, 6);
 
-        static double OldDrift(int page, double fromZoom, double toZoom, double localY, double viewportY)
-        {
-            var before = Layout(fromZoom);
-            var rect = before.GetPageRect(page);
-            double scrollY = rect.Y + localY * fromZoom - viewportY;
+        var (left, top) = ZoomAnchor.Restore(after, anchor, x, y);
+        Assert.Equal(x, after.GetPageRect(40).X + after.GetPageRect(40).Width / 2 - left, 6);
+        Assert.Equal(before.GetPageRect(41).Y * factor - viewport.Y, after.GetPageRect(41).Y - top, 6);
+        Assert.Equal(before.GetPageRect(0).Y * factor, after.GetPageRect(0).Y, 6);
+        Assert.Equal(41, after.PageAt(after.GetPageRect(41).Y));
+    }
 
-            // The old arithmetic: documentY * ratio - anchor.
-            double ratio = toZoom / fromZoom;
-            double newScrollY = (scrollY + viewportY) * ratio - viewportY;
-
-            var after = Layout(toZoom);
-            return after.GetPageRect(page).Y + localY * toZoom - newScrollY - viewportY;
-        }
-
-        double driftPage0 = OldDrift(0, fromZoom, toZoom, localY, viewportY);
-        double driftPage40 = OldDrift(40, fromZoom, toZoom, localY, viewportY);
-        double driftPage999 = OldDrift(999, fromZoom, toZoom, localY, viewportY);
-
-        // Barely visible on page 1 — which is why this shipped.
-        Assert.True(Math.Abs(driftPage0) < 30, $"page 0 drift {driftPage0:0.#}");
-        // Clearly wrong by page 40, and hopeless deep in a long document.
-        Assert.True(Math.Abs(driftPage40) > 100, $"page 40 drift was only {driftPage40:0.#}");
-        Assert.True(Math.Abs(driftPage999) > Math.Abs(driftPage40) * 10,
-            $"drift should grow with page index: page 40 {driftPage40:0.#}, page 999 {driftPage999:0.#}");
-
-        // The replacement holds steady exactly where the old one fell apart.
-        var (_, newDrift) = RoundTrip(fromZoom, toZoom, 999, localX, localY, viewportX, viewportY);
-        Assert.True(Math.Abs(newDrift) < 0.5, $"new formula drift {newDrift:0.###}");
+    [Theory]
+    [InlineData(0.1)]
+    [InlineData(0.5)]
+    [InlineData(1.0)]
+    [InlineData(1.75)]
+    [InlineData(2.0)]
+    [InlineData(6.4)]
+    public void PinchLimits_RespectWinUIAndReachBothExtremesWithinTwoGestures(double zoom)
+    {
+        var (min, max) = ViewerGeometry.PinchLimits(zoom);
+        Assert.InRange(min, 0.1f, 1f);
+        Assert.InRange(max, 1f, 10f);
+        Assert.Equal(0.1, zoom * min * ViewerGeometry.PinchLimits(zoom * min).Min, 5);
+        Assert.Equal(6.4, zoom * max * ViewerGeometry.PinchLimits(zoom * max).Max, 5);
+        Assert.InRange(1f, min, max);
     }
 }

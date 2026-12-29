@@ -74,7 +74,7 @@ public sealed partial class MainWindow
             panel = BuildToolPanel(tool);
             _toolPanels[tool] = panel;
         }
-        panel.Flyout.ShowAt(panel.Anchor);
+        panel.Flyout.ShowAt(panel.Anchor.Visibility == Visibility.Visible ? panel.Anchor : EditOverflow);
     }
 
     private ToolStyle StyleFor(AnnotationTool tool)
@@ -102,26 +102,29 @@ public sealed partial class MainWindow
         var caption = (Style)Application.Current.Resources["CaptionTextBlockStyle"];
         var secondary = (Style)Application.Current.Resources["SecondaryTextStyle"];
 
-        var panel = new ToolPanel { Flyout = new Flyout(), Anchor = anchor, Swatches = [] };
+        // Pen/highlighter panels are tied to armed tools. Pass their overlay
+        // clicks through to the toolbar so a second click deactivates them.
+        // Sign is a browse-only panel until a signature is picked. Keep its
+        // normal light-dismiss behavior so clicking Sign again closes it
+        // rather than consuming the dismiss and immediately opening it again.
+        var flyout = new Flyout();
+        if (tool != AnnotationTool.Signature)
+        {
+            flyout.OverlayInputPassThroughElement = EditTools;
+        }
+        var panel = new ToolPanel { Flyout = flyout, Anchor = anchor, Swatches = [] };
 
         // ---- Signature has its own panel entirely ----
         if (tool == AnnotationTool.Signature)
         {
+            root.Width = 270;
             root.Children.Add(new TextBlock { Text = "Signature", Style = caption });
 
             // Saved signatures are filled in asynchronously (decoding PNGs) but
             // the panel itself is built once, so keep a container to refill.
             var list = new StackPanel { Spacing = 6 };
-            root.Children.Add(list);
+            var saved = new ScrollViewer { Content = list, MaxHeight = 160 };
             _signatureList = list;
-
-            root.Children.Add(new TextBlock
-            {
-                Text = "Click to place at the last size, or drag to draw the box. "
-                     + "Ctrl+wheel resizes it before you drop it.",
-                Style = secondary,
-                TextWrapping = TextWrapping.Wrap,
-            });
 
             // "Draw new" since v0.5.0, but the dialog behind it now draws, types
             // or imports, so the button should not name only one of the three.
@@ -143,13 +146,14 @@ public sealed partial class MainWindow
                 HorizontalAlignment = HorizontalAlignment.Stretch,
             };
             AutomationProperties.SetName(import, "Import a signature image");
-            ToolTipService.SetToolTip(import, "Use a photo or scan of your signature; the paper is removed for you");
+            ToolTipService.SetToolTip(import, "Import a signature and remove the paper background");
             import.Click += async (_, _) =>
             {
                 panel.Flyout.Hide();
                 await ShowSignatureDialogAsync(startWithImport: true);
             };
             root.Children.Add(import);
+            root.Children.Add(saved);
 
             panel.Flyout.Content = root;
             panel.Flyout.Placement = FlyoutPlacementMode.Bottom;
@@ -301,7 +305,7 @@ public sealed partial class MainWindow
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         AutomationProperties.SetName(stop, "Put the tool away");
-        ToolTipService.SetToolTip(stop, "Esc");
+        ToolTipService.SetToolTip(stop, "Finish using this tool");
         stop.Click += (_, _) =>
         {
             SetActiveTool(AnnotationTool.None);
@@ -322,11 +326,18 @@ public sealed partial class MainWindow
     /// affordances. Deliberately mutates the cached elements rather than
     /// rebuilding — a rebuild would close the open flyout mid-interaction.
     /// </summary>
+    private void UpdateInkIndicators(ToolStyle pen, ToolStyle markup)
+    {
+        PenColorStrip.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(HexToColor(pen.Color));
+        HighlighterColorStrip.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(HexToColor(markup.Color));
+    }
+
     private void ApplyToolStylesToAll(AnnotationTool? changed = null)
     {
         _state.Settings.MigrateToolStyles();
         var pen = _state.Settings.Pen!;
         var markup = _state.Settings.Highlighter!;
+        UpdateInkIndicators(pen, markup);
 
         foreach (var view in AllDocumentViews())
         {
@@ -356,11 +367,13 @@ public sealed partial class MainWindow
         _state.Settings.MigrateToolStyles();
         var pen = _state.Settings.Pen!;
         var markup = _state.Settings.Highlighter!;
+        UpdateInkIndicators(pen, markup);
         viewer.SetInkStyle(pen.Color, pen.Size);
         viewer.SetMarkupStyle(ParseMarkupKind(markup.Markup), markup.Color, markup.Opacity);
     }
 
-    private readonly SignatureStore _signatures = new();
+    private readonly SignatureStore _signatures = new(
+        StateDirOverride is null ? null : System.IO.Path.Combine(StateDirOverride, "signatures"));
     private StackPanel? _signatureList;
 
     /// <summary>Opens the capture pad; a saved signature is armed immediately.</summary>
@@ -397,7 +410,7 @@ public sealed partial class MainWindow
         {
             Title = "Add a signature",
             Content = pad,
-            PrimaryButtonText = "Save",
+            PrimaryButtonText = "Save and place",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
         };
@@ -485,10 +498,16 @@ public sealed partial class MainWindow
             };
             var pick = new Button
             {
-                Content = preview,
+                Content = new Border
+                {
+                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.White),
+                    Child = preview,
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(6, 2, 6, 2),
+                },
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Left,
-                Padding = new Thickness(8, 4, 8, 4),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(4),
             };
             AutomationProperties.SetName(pick, "Use this signature");
             ToolTipService.SetToolTip(pick, "Use this signature");
@@ -514,15 +533,13 @@ public sealed partial class MainWindow
         }
     }
 
-    /// <summary>Arms a signature on every open tab so switching tabs keeps it.</summary>
+    /// <summary>Keep the chosen signature local to this tab.</summary>
     private void ArmSignature(byte[] bgra, int width, int height)
     {
+        if (_activeViewer is not { } viewer) return;
+        viewer.SetPendingStamp(bgra, width, height, "signature");
+        viewer.PendingWidthPt = _state.Settings.SignatureWidthPt;
         SetActiveTool(AnnotationTool.Signature);
-        foreach (var view in AllDocumentViews())
-        {
-            view.Viewer.SetPendingStamp(bgra, width, height, "signature");
-            view.Viewer.PendingWidthPt = _state.Settings.SignatureWidthPt;
-        }
     }
 
     /// <summary>
@@ -549,12 +566,9 @@ public sealed partial class MainWindow
         SavedSignature? loaded;
         try
         {
-            // Capped at decode time, like the signature import, because past
-            // MaxSingleTilePx a bitmap silently fails to draw inside the
-            // CanvasVirtualControl session the hover ghost lives in. OpenReadAsync
-            // rather than the path: a picked file can be a OneDrive placeholder.
+            // The preview has its own size limit. Embed the original resolution.
             using var stream = await file.OpenReadAsync();
-            loaded = await SignatureStore.TryLoadAsync(stream, file.Path, TileMath.MaxSingleTilePx);
+            loaded = await SignatureStore.TryLoadAsync(stream, file.Path);
         }
         catch (Exception ex)
         {
@@ -571,19 +585,13 @@ public sealed partial class MainWindow
         ArmImage(image.Bgra, image.Width, image.Height);
     }
 
-    /// <summary>Arms a picture on every open tab, at a width that suits it.</summary>
+    /// <summary>Arm only the active tab and size the picture for its viewport.</summary>
     private void ArmImage(byte[] bgra, int width, int height)
     {
+        if (_activeViewer is not { } viewer) return;
+        viewer.SetPendingStamp(bgra, width, height, "image");
+        viewer.PendingWidthPt = viewer.PictureWidthPt(width, height, _state.Settings.ImageWidthPt);
         SetActiveTool(AnnotationTool.Image);
-        foreach (var view in AllDocumentViews())
-        {
-            view.Viewer.SetPendingStamp(bgra, width, height, "image");
-            // Nothing chosen yet means size it from the picture rather than from
-            // a number a signature happened to leave behind.
-            view.Viewer.PendingWidthPt = _state.Settings.ImageWidthPt > 0
-                ? _state.Settings.ImageWidthPt
-                : view.Viewer.NaturalWidthPt(width);
-        }
     }
 
     private static Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap ToBitmapSource(SavedSignature signature)

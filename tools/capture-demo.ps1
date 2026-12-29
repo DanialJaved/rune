@@ -524,7 +524,8 @@ function Invoke-Take([int]$TakeNumber) {
     # nothing, and this repo's own path contains one ("...\code\pdf reader").
     # Unquoted, App.xaml.cs receives a truncated path, File.Exists fails and it
     # silently opens the start page instead of the document.
-    $exeArgs = @(('"' + $pdfPath + '"'), '--page', $Page, '--zoom', $Zoom)
+    # --new-window keeps a demo out of the user's normal reader.
+    $exeArgs = @(('"' + $pdfPath + '"'), '--page', $Page, '--zoom', $Zoom, '--new-window')
     $proc = Start-Process -FilePath $Exe -ArgumentList $exeArgs -PassThru
 
     try {

@@ -8,7 +8,7 @@ namespace Rune.Services;
 
 /// <summary>
 /// Renders and disk-caches first-page thumbnails for the recent-documents
-/// homepage. Cache key is sha256(path|mtime) so a modified file re-renders.
+/// homepage. The path hash groups all revisions of a document for removal.
 /// Everything runs on background threads; results are returned as encoded PNG
 /// bytes the caller turns into a bitmap on the UI thread.
 /// </summary>
@@ -18,6 +18,8 @@ public sealed class ThumbnailCache : IDisposable
     private const int MaxCachedFiles = 24;
 
     private readonly string _dir;
+    private readonly object _writeGate = new();
+    private int _revision;
 
     /// <summary>
     /// A serialized PDFium thread of this cache's own. Homepage thumbnails open
@@ -29,11 +31,10 @@ public sealed class ThumbnailCache : IDisposable
     /// </summary>
     private readonly RenderScheduler _pdfThread = new((_, _) => { });
 
-    public ThumbnailCache()
+    public ThumbnailCache(string? stateDir = null)
     {
-        _dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Rune", "thumbnails");
+        _dir = Path.Combine(stateDir ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Rune"), "thumbnails");
         Directory.CreateDirectory(_dir);
     }
 
@@ -43,6 +44,7 @@ public sealed class ThumbnailCache : IDisposable
     /// </summary>
     public async Task<byte[]?> GetAsync(string pdfPath)
     {
+        int revision = Volatile.Read(ref _revision);
         return await Task.Run(async () =>
         {
             try
@@ -56,12 +58,17 @@ public sealed class ThumbnailCache : IDisposable
                 string cachePath = Path.Combine(_dir, key + ".png");
                 if (File.Exists(cachePath))
                 {
-                    return await File.ReadAllBytesAsync(cachePath);
+                    if (new FileInfo(cachePath).Length <= 1024 * 1024)
+                        return await File.ReadAllBytesAsync(cachePath);
                 }
 
                 byte[] png = EncodePng(await _pdfThread.RunAsync(PdfWorkPriority.Thumbnail, () => RenderRaw(pdfPath)));
-                await File.WriteAllBytesAsync(cachePath, png);
-                Prune();
+                lock (_writeGate)
+                {
+                    if (revision != _revision) return null;
+                    File.WriteAllBytes(cachePath, png);
+                    Prune();
+                }
                 return png;
             }
             catch
@@ -78,34 +85,28 @@ public sealed class ThumbnailCache : IDisposable
     /// picture of that document's first page, so leaving it behind would keep
     /// the contents of a file the user asked Rune to forget.
     /// </summary>
-    public void Forget(string pdfPath)
-    {
-        try
-        {
-            string cachePath = Path.Combine(_dir, CacheKey(pdfPath) + ".png");
-            if (File.Exists(cachePath))
-            {
-                File.Delete(cachePath);
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // A locked file just stays cached; it is only a render of page 1.
-        }
-    }
+    public void Forget(string pdfPath) => RemoveCached(PathHash(pdfPath) + "-");
 
-    /// <summary>Deletes every cached thumbnail.</summary>
-    public void ForgetAll()
+    public void ForgetAll() => RemoveCached("");
+
+    private void RemoveCached(string prefix)
     {
-        try
+        lock (_writeGate)
         {
-            foreach (var file in new DirectoryInfo(_dir).GetFiles("*.png"))
+            // A render started before removal may still finish after it.
+            Interlocked.Increment(ref _revision);
+            try
             {
-                try { file.Delete(); } catch (IOException) { }
+                foreach (var file in new DirectoryInfo(_dir).GetFiles("*.png"))
+                {
+                    // Older 24-digit keys cannot be matched after a file changes.
+                    if (!file.Name.StartsWith(prefix, StringComparison.Ordinal) &&
+                        !(file.Name.Length == 28 && file.Name[..24].All(Uri.IsHexDigit))) continue;
+                    try { file.Delete(); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
             }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
     }
 
@@ -116,8 +117,8 @@ public sealed class ThumbnailCache : IDisposable
     private static RawImage RenderRaw(string pdfPath)
     {
         using var doc = PdfDocument.Open(pdfPath);
-        var (ptWidth, _) = doc.GetPageSize(0);
-        float scale = TargetWidthPx / Math.Max(1f, ptWidth);
+        var (ptWidth, ptHeight) = doc.GetPageSize(0);
+        float scale = TileMath.PreviewScale(ptWidth, ptHeight, TargetWidthPx, 640);
         var page = doc.RenderPage(0, scale);
         try
         {
@@ -163,9 +164,11 @@ public sealed class ThumbnailCache : IDisposable
         {
             stamp = "0";
         }
-        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(pdfPath.ToLowerInvariant() + "|" + stamp));
-        return Convert.ToHexString(hash)[..24];
+        return PathHash(pdfPath) + "-" + stamp;
     }
+
+    private static string PathHash(string path)
+        => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToLowerInvariant())))[..24];
 
     private void Prune()
     {

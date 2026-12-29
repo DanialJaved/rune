@@ -26,6 +26,7 @@ public sealed class PrintService
     private IPdfWorkQueue? _workQueue;
     private string _jobName = "Rune";
     private bool _registered;
+    private Action<string>? _failed;
 
     public PrintService(nint hwnd) => _hwnd = hwnd;
 
@@ -37,8 +38,9 @@ public sealed class PrintService
     /// rasterization is scheduled there, never run inline in the print
     /// callbacks (which arrive on the UI thread).
     /// </summary>
-    public async Task ShowAsync(PdfDocument document, string jobName, IPdfWorkQueue workQueue)
+    public async Task ShowAsync(PdfDocument document, string jobName, IPdfWorkQueue workQueue, Action<string> failed)
     {
+        _failed = failed;
         _document = document;
         _workQueue = workQueue;
         _jobName = jobName;
@@ -86,16 +88,20 @@ public sealed class PrintService
             return;
         }
 
+        var job = _printDocument;
         int pageNumber = e.PageNumber; // read before awaiting; the args are not ours to keep
         try
         {
             // Preview at screen-ish resolution; cheap and rendered on demand.
             var raster = await RenderAsync(doc, pageNumber - 1, dpi: 96f);
-            _printDocument?.SetPreviewPage(pageNumber, BuildPageElement(raster));
+            if (_printDocument == job) job?.SetPreviewPage(pageNumber, BuildPageElement(raster));
         }
-        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or PdfiumException)
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
         {
-            // Document closed or page unreadable — that preview page stays blank.
+            if (_printDocument != job) return;
+            ErrorLog.Default.Write("Print preview", ex);
+            _failed?.Invoke($"Preview unavailable for page {pageNumber}. Close the print dialog and retry.");
         }
     }
 
@@ -106,6 +112,9 @@ public sealed class PrintService
             return;
         }
 
+        var job = _printDocument;
+        var failed = _failed;
+        int currentPage = 0;
         // Honor a custom range from the dialog; otherwise print everything.
         // Materialize before the first await — the event args are only valid
         // for the synchronous part of the callback.
@@ -121,17 +130,27 @@ public sealed class PrintService
         {
             foreach (int pageNumber in pageNumbers)
             {
+                currentPage = pageNumber;
                 var raster = await RenderAsync(doc, pageNumber - 1, PrintDpi);
-                _printDocument.AddPage(BuildPageElement(raster));
+                if (_printDocument != job) return;
+                job.AddPage(BuildPageElement(raster));
             }
         }
-        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or PdfiumException)
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
         {
-            // Fall through: the job still has to be completed or the dialog hangs.
+            ErrorLog.Default.Write("Print page", ex);
+            failed?.Invoke($"Printing stopped at page {currentPage}. Check which pages printed before retrying.");
         }
         finally
         {
-            _printDocument.AddPagesComplete();
+            try { job.AddPagesComplete(); }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                ErrorLog.Default.Write("Complete print job", ex);
+                failed?.Invoke("Windows could not finish this print job. Check the print queue before retrying.");
+            }
         }
     }
 

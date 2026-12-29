@@ -7,6 +7,8 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Input;
+using Windows.Foundation;
 
 namespace Rune.Controls;
 
@@ -19,30 +21,45 @@ namespace Rune.Controls;
 public sealed partial class DocumentView : UserControl
 {
     private readonly DispatcherQueue _dispatcher;
-    private readonly ObservableCollection<ThumbnailItem> _thumbnails = [];
+    private ObservableCollection<ThumbnailItem> _thumbnails = [];
+    private readonly Stack<WriteableBitmap> _spareThumbnails = new();
+    private ThumbnailItem? _currentThumbnail;
 
     private PdfDocument? _document;
-    private bool _loaded;
+    private Task? _loadTask;
+    private Task? _saveTask;
+    private bool _closed;
     private bool _syncingSelection;
 
+    internal MainWindow Owner { get; set; } = null!;
     public string FilePath { get; }
     public string DisplayName => Path.GetFileName(FilePath);
     public PdfViewer Viewer => ViewerControl;
-    public bool IsDocumentLoaded => _loaded;
+    public bool IsDocumentLoaded => _document is not null;
     public string? LoadError { get; private set; }
 
     /// <summary>Set by the shell (from settings) before load: open the sidebar once the document is ready.</summary>
     public bool OpenSidebarOnLoad { get; set; }
-
-    public event EventHandler? Loaded2;
 
     public DocumentView(string filePath)
     {
         InitializeComponent();
         FilePath = filePath;
         _dispatcher = DispatcherQueue.GetForCurrentThread();
-        ThumbList.ItemsSource = _thumbnails;
+        Unloaded += (_, _) => _spareThumbnails.Clear();
         BookmarkList.ItemsSource = _bookmarks;
+        ThumbList.AddHandler(PointerPressedEvent, new PointerEventHandler(ThumbnailPressed), true);
+        ThumbList.AddHandler(PointerMovedEvent, new PointerEventHandler(ThumbnailMoved), true);
+        ThumbList.AddHandler(PointerReleasedEvent, new PointerEventHandler(ThumbnailReleased), true);
+        ThumbList.PointerCanceled += (_, _) => EndThumbnailDrag();
+        ThumbList.PointerCaptureLost += (s, e) =>
+        {
+            if (ReferenceEquals(e.OriginalSource, ThumbList)) EndThumbnailDrag();
+        };
+        ThumbList.AddHandler(DragOverEvent, new DragEventHandler(ThumbList_DragOver), true);
+        ThumbList.AddHandler(DropEvent, new DragEventHandler(ThumbList_Drop), true);
+        ThumbList.Loaded += (_, _) => RevealCurrentThumbnail();
+        Split.PaneOpened += (_, _) => RevealCurrentThumbnail();
 
         ViewerControl.CurrentPageChanged += (_, page) => SyncThumbnailSelection(page);
         ViewerControl.RotationChanged += (_, rotation) => OnViewRotated(rotation);
@@ -58,20 +75,47 @@ public sealed partial class DocumentView : UserControl
         });
     }
 
+    private void PaneGrip_DragDelta(object sender, Microsoft.UI.Xaml.Controls.Primitives.DragDeltaEventArgs e)
+    {
+        double min = (double)Application.Current.Resources["SidebarWidth"];
+        double max = (double)Application.Current.Resources["SidebarMaxWidth"];
+        Split.OpenPaneLength = Math.Clamp(Split.OpenPaneLength + e.HorizontalChange, min, Math.Max(min, Math.Min(max, ActualWidth / 2)));
+    }
+
     public bool IsPaneOpen
     {
         get => Split.IsPaneOpen;
-        set => Split.IsPaneOpen = value;
+        set
+        {
+            Split.IsPaneOpen = value;
+            RefreshPaneVisibility();
+            if (value) RevealCurrentThumbnail();
+        }
+    }
+
+    // Wait until the virtualized list has a viewport and startup navigation
+    // has settled. A search can also reveal the list without opening Split.
+    private void RevealCurrentThumbnail()
+    {
+        if (_thumbnails.Count == 0) return;
+        _dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (_closed || !Split.IsPaneOpen || !ThumbList.IsLoaded ||
+                NavigationPane.Visibility != Visibility.Visible || ThumbList.Visibility != Visibility.Visible) return;
+            ThumbList.UpdateLayout();
+            SyncThumbnailSelection(Viewer.CurrentPage);
+        });
     }
 
     /// <summary>
     /// Shows a notice floating over this document's pages. Returns false when
     /// the user has already dismissed a notice with the same key.
     /// </summary>
+    public void ShowRecovery(string title, string message, string label, Action action)
+        => Notice.ShowRecovery(title, message, label, action);
+
     public bool ShowNotice(string? title, string message, InfoBarSeverity severity, string? dismissKey = null)
         => Notice.Show(title, message, severity, dismissKey);
-
-    public void ClearNotice() => Notice.Clear();
 
     /// <summary>
     /// Runs PDFium work on the render thread — the one thread every PDFium call
@@ -103,43 +147,43 @@ public sealed partial class DocumentView : UserControl
         });
 
     /// <summary>Opens the document (once) and populates the view. Safe to await repeatedly.</summary>
-    public async Task EnsureLoadedAsync(RecentFile? restore)
-    {
-        if (_loaded)
-        {
-            return;
-        }
-        _loaded = true;
+    public Task EnsureLoadedAsync(RecentFile? restore)
+        => _loadTask ??= LoadCoreAsync(restore);
 
+    private async Task<PdfDocument?> OpenWhileActiveAsync()
+    {
+        if (_closed) return null;
+        var opened = await RunPdfAsync(PdfWorkPriority.Interactive, () => PdfDocument.Open(FilePath));
+        if (!_closed) return opened;
+        await RunPdfAsync(PdfWorkPriority.Interactive, opened.Dispose);
+        return null;
+    }
+
+    private async Task LoadCoreAsync(RecentFile? restore)
+    {
         try
         {
-            _document = await RunPdfAsync(PdfWorkPriority.Interactive, () => PdfDocument.Open(FilePath));
+            _document = await OpenWhileActiveAsync();
+            if (_document is null) return;
         }
-        catch (Exception ex) when (ex is PdfiumException or IOException)
+        catch (Exception ex) when (ex is PdfiumException or IOException or UnauthorizedAccessException)
         {
             LoadError = ex.Message;
-            Loaded2?.Invoke(this, EventArgs.Empty);
             return;
         }
 
-        Viewer.SetDocument(_document);
-
-        if (restore is not null)
-        {
-            Viewer.RestoreView(restore.Zoom, restore.Rotation, restore.ScrollFraction);
-        }
+        Viewer.SetDocument(_document, restore is null ? null :
+            (restore.Zoom, restore.Rotation, restore.ScrollFraction, restore.LayoutMode, restore.PageIndex, restore.Paged));
+        PopulateThumbnails(_document);
         if (OpenSidebarOnLoad)
         {
             IsPaneOpen = true;
         }
-
-        PopulateThumbnails(_document);
         // CurrentPageChanged doesn't fire on load (the page never changes), so
         // mark the starting page here or its ring never appears.
         SyncThumbnailSelection(Viewer.CurrentPage);
         _ = PopulateOutlineAsync(_document);
         _ = ReadSignatureCountAsync(_document);
-        Loaded2?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
@@ -173,8 +217,13 @@ public sealed partial class DocumentView : UserControl
 
     public void Close()
     {
+        _closed = true;
         ClearUndoHistory();
-        Viewer.SetDocument(null);
+        Viewer.CloseViewer();
+        ThumbList.ItemsSource = null;
+        _currentThumbnail = null;
+        _thumbnails = [];
+        _spareThumbnails.Clear();
         var document = _document;
         _document = null;
         if (document is not null)
@@ -192,45 +241,76 @@ public sealed partial class DocumentView : UserControl
     /// holds the source file, so this saves to a temp copy, closes, swaps the
     /// files, and reopens at the same view position.
     /// </summary>
-    public async Task SaveInPlaceAsync()
+    public Task SaveInPlaceAsync()
+        => _saveTask is { IsCompleted: false } ? _saveTask : _saveTask = SaveCoreAsync();
+
+    private async Task SaveCoreAsync()
     {
         if (_document is not { IsDirty: true } document)
         {
             return;
         }
 
-        string tmp = FilePath + ".saving";
-        await RunPdfAsync(PdfWorkPriority.Interactive, () => document.SaveAs(tmp));
+        string tmp = await RunPdfAsync(PdfWorkPriority.Interactive, document.SaveRecoveryCopy);
 
         double zoom = Viewer.Zoom;
         int rotation = Viewer.ViewRotation;
         double fraction = Viewer.ScrollFraction;
+        var layoutMode = Viewer.LayoutMode;
+        var paged = Viewer.Paged;
+        int readingPage = Viewer.CurrentPage;
+        var selectedPages = SelectedPageIndices();
 
         Viewer.SetDocument(null);
         await RunPdfAsync(PdfWorkPriority.Interactive, document.Dispose); // takes the PDFium lock — keep it off the UI thread
         _document = null;
 
+        Exception? swapError = null;
         try
         {
             File.Move(tmp, FilePath, overwrite: true);
         }
-        catch
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            try { File.Delete(tmp); } catch { }
-            throw;
+            // The original document is closed. This is the only copy of the edits.
+            swapError = ex;
         }
-        finally
+        try
         {
             // Reopen whatever now lives at FilePath (swapped or original). The
             // reopen gives every page a fresh identity, so undo edits recorded
             // against the old document no longer apply — drop the history.
             ClearUndoHistory();
-            _document = await RunPdfAsync(PdfWorkPriority.Interactive, () => PdfDocument.Open(FilePath));
-            Viewer.SetDocument(_document);
-            Viewer.RestoreView(zoom, rotation, fraction);
-            PopulateThumbnails(_document);
-            _ = PopulateOutlineAsync(_document);
+            _document = await OpenWhileActiveAsync();
+            if (_document is { } reopened)
+            {
+                Viewer.SetDocument(reopened, (zoom, rotation, fraction, layoutMode, readingPage, paged));
+                PopulateThumbnails(reopened);
+                // Replacing ItemsSource drops both the current-page ring and
+                // the selection used by Extract, Copy and Delete.
+                SyncThumbnailSelection(readingPage);
+                if (selectedPages.Count > 1)
+                {
+                    _syncingSelection = true;
+                    try
+                    {
+                        ThumbList.SelectedItems.Clear();
+                        foreach (int index in selectedPages)
+                        {
+                            if (index < _thumbnails.Count) ThumbList.SelectedItems.Add(_thumbnails[index]);
+                        }
+                    }
+                    finally { _syncingSelection = false; }
+                }
+                _ = PopulateOutlineAsync(reopened);
+            }
         }
+        catch (Exception ex) when (swapError is not null)
+        {
+            swapError = new AggregateException(swapError, ex);
+        }
+        if (swapError is not null)
+            throw new RecoveryException(tmp, swapError);
     }
 
     // ---------------------------------------------------------------- thumbnails
@@ -245,12 +325,17 @@ public sealed partial class DocumentView : UserControl
     private void PopulateThumbnails(PdfDocument document)
     {
         int rotation = Viewer.ViewRotation;
-        _thumbnails.Clear();
-        for (int i = 0; i < document.PageCount; i++)
+        _currentThumbnail = null;
+        // Publish the completed collection once. Per-page collection changes
+        // otherwise force the ListView to reconcile a growing list on every add.
+        var items = new ThumbnailItem[document.PageCount];
+        for (int i = 0; i < items.Length; i++)
         {
             var (ptWidth, ptHeight) = document.GetPageSize(i);
-            _thumbnails.Add(new ThumbnailItem(i, ptWidth, ptHeight, rotation));
+            items[i] = new ThumbnailItem(i, ptWidth, ptHeight, rotation);
         }
+        _thumbnails = new ObservableCollection<ThumbnailItem>(items);
+        ThumbList.ItemsSource = _thumbnails;
     }
 
     /// <summary>Re-shapes and re-renders thumbnails after the view is rotated.</summary>
@@ -274,11 +359,17 @@ public sealed partial class DocumentView : UserControl
     // Lazily render a thumbnail as its container is realized (list virtualization).
     private void ThumbList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
-        if (args.InRecycleQueue || args.Item is not ThumbnailItem item || item.IsRendered || _document is null)
+        if (args.Item is not ThumbnailItem item) return;
+        if (args.InRecycleQueue)
         {
+            if (item.Image is WriteableBitmap image)
+            {
+                item.Image = null;
+                if (_spareThumbnails.Count < 8) _spareThumbnails.Push(image);
+            }
             return;
         }
-        _ = RenderThumbnailAsync(item);
+        if (!item.IsRendered && _document is not null) _ = RenderThumbnailAsync(item);
     }
 
     /// <summary>
@@ -304,15 +395,22 @@ public sealed partial class DocumentView : UserControl
                 // rotated width so a rotated page still fills the box.
                 var (ptWidth, ptHeight) = document.GetPageSize(pageIndex);
                 float acrossPt = ViewRotationMath.SwapsAxes(rotation) ? ptHeight : ptWidth;
-                float scale = 252f / Math.Max(1f, acrossPt);
+                float tallPt = ViewRotationMath.SwapsAxes(rotation) ? ptWidth : ptHeight;
+                float scale = TileMath.PreviewScale(acrossPt, tallPt, 252, 480);
                 return document.RenderPage(pageIndex, scale, rotation);
             });
             // Drop the result if the document or rotation moved on while we waited.
-            if (_document == document && Viewer.ViewRotation == rotation)
+            try
             {
-                item.Image = ToBitmap(bmp, Viewer.NightMode);
+                if (_document == document && Viewer.ViewRotation == rotation &&
+                    (uint)pageIndex < (uint)_thumbnails.Count && _thumbnails[pageIndex] == item &&
+                    ThumbList.ContainerFromIndex(pageIndex) is not null)
+                    item.Image = ToBitmap(bmp, Viewer.NightMode);
             }
-            bmp.Return();
+            finally
+            {
+                bmp.Return();
+            }
         }
         catch
         {
@@ -327,9 +425,13 @@ public sealed partial class DocumentView : UserControl
     /// beside inverted pages was a long-standing visual bug. A 168x220 DIP
     /// thumbnail is ~55k pixels, so inverting during the copy is free.
     /// </summary>
-    private static WriteableBitmap ToBitmap(PageBitmap page, bool invert)
+    private WriteableBitmap ToBitmap(PageBitmap page, bool invert)
     {
-        var bitmap = new WriteableBitmap(page.Width, page.Height);
+        // Reuse only detached, same-size images. Mixed page sizes and rotations
+        // get a correctly sized new surface.
+        var bitmap = _spareThumbnails.TryPop(out var spare) &&
+            spare.PixelWidth == page.Width && spare.PixelHeight == page.Height
+                ? spare : new WriteableBitmap(page.Width, page.Height);
         int byteCount = page.Stride * page.Height;
 
         using (var stream = bitmap.PixelBuffer.AsStream())
@@ -342,13 +444,12 @@ public sealed partial class DocumentView : UserControl
             else
             {
                 // BGRA: invert colour, leave alpha alone.
-                var inverted = new byte[byteCount];
+                var inverted = page.Pixels; // exclusive until returned to the pool
                 for (int i = 0; i < byteCount; i += 4)
                 {
                     inverted[i] = (byte)(255 - page.Pixels[i]);
                     inverted[i + 1] = (byte)(255 - page.Pixels[i + 1]);
                     inverted[i + 2] = (byte)(255 - page.Pixels[i + 2]);
-                    inverted[i + 3] = page.Pixels[i + 3];
                 }
                 stream.Write(inverted, 0, byteCount);
             }
@@ -390,9 +491,12 @@ public sealed partial class DocumentView : UserControl
     {
         // The ring marks the page being read regardless of what is selected for
         // page editing, so it updates even when the early-return below fires.
-        for (int i = 0; i < _thumbnails.Count; i++)
+        var current = (uint)pageIndex < (uint)_thumbnails.Count ? _thumbnails[pageIndex] : null;
+        if (_currentThumbnail != current)
         {
-            _thumbnails[i].IsCurrent = i == pageIndex;
+            if (_currentThumbnail is not null) _currentThumbnail.IsCurrent = false;
+            _currentThumbnail = current;
+            if (current is not null) current.IsCurrent = true;
         }
 
         // Never collapse an in-progress multi-selection just because the
@@ -514,7 +618,7 @@ public sealed partial class DocumentView : UserControl
         {
             var bytes = await Viewer.RunOnRenderThreadAsync(
                 PdfWorkPriority.Interactive, () => document.ExportPages(pages));
-            await File.WriteAllBytesAsync(path, bytes);
+            await Task.Run(() => StagedFile.Write(path, stream => stream.Write(bytes)));
             return true;
         }
         catch (Exception ex) when (ex is Rune.PdfiumInterop.PdfiumException or IOException or UnauthorizedAccessException)
@@ -539,6 +643,7 @@ public sealed partial class DocumentView : UserControl
         _pageOpRunning = true;
         try
         {
+            if (!await Viewer.CommitTextAsync() || _document != document) return false;
             Viewer.PreparePageMutation();
             await Viewer.RunOnRenderThreadAsync(PdfWorkPriority.Interactive, () =>
             {
@@ -569,21 +674,17 @@ public sealed partial class DocumentView : UserControl
     /// dropped for the same reason: the annotation objects an undo entry refers
     /// to no longer exist.
     /// </summary>
-    public async Task<int> FlattenDocumentAsync()
+    public async Task<FlattenReport?> FlattenDocumentAsync()
     {
-        if (_document is not { } document)
-        {
-            return 0;
-        }
-
-        int changed = 0;
-        await RunPageOpAsync(doc => changed = doc.FlattenAllPages(), remapBookmark: null);
-        if (changed > 0)
+        FlattenReport? report = null;
+        if (!await RunPageOpAsync(doc => report = doc.FlattenWithReport(), remapBookmark: null))
+            return null;
+        if (report is { Changed: > 0 })
         {
             ClearUndoHistory();
             PagesEdited?.Invoke(this, EventArgs.Empty);
         }
-        return changed;
+        return report;
     }
 
     private void AfterPageMutation(Func<int, int?>? remapBookmark)
@@ -713,6 +814,20 @@ public sealed partial class DocumentView : UserControl
         var bytes = PageClipboard.Pdf!;
         int at = atIndex ?? (SelectedPageIndices() is { Count: > 0 } sel ? sel[^1] + 1 : Viewer.CurrentPage + 1);
         await InsertBytesWithUndoAsync(bytes, at, "paste");
+    }
+
+    internal async Task InsertBlankPageAsync(int at)
+    {
+        if (_document is not { } document || at < 1 || at > document.PageCount) return;
+        try
+        {
+            var bytes = await Viewer.RunOnRenderThreadAsync(PdfWorkPriority.Interactive,
+                () => document.BlankPageLike(at - 1));
+            if (_document == document && await InsertBytesWithUndoAsync(bytes, at, "insert blank") == 1)
+                Viewer.GoToPage(at);
+        }
+        catch (OperationCanceledException) { }
+        catch (PdfiumException ex) { PageOpFailed?.Invoke(this, ex.Message); }
     }
 
     /// <summary>Insert all pages of another PDF file. Returns the number of pages inserted.</summary>
@@ -910,12 +1025,16 @@ public sealed partial class DocumentView : UserControl
         return true;
     }
 
-    private bool IsThumbListFocused()
+    internal bool IsThumbListFocused() => IsListFocused(ThumbList);
+
+    internal bool IsSidebarListFocused() => IsThumbListFocused() || IsListFocused(BookmarkList);
+
+    private bool IsListFocused(ListView list)
     {
         var focused = Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(XamlRoot) as DependencyObject;
         while (focused is not null)
         {
-            if (ReferenceEquals(focused, ThumbList))
+            if (ReferenceEquals(focused, list))
             {
                 return true;
             }
@@ -926,24 +1045,72 @@ public sealed partial class DocumentView : UserControl
 
     // ---- sidebar input: drag-reorder, context menu, keys, external drops ----
 
-    private async void ThumbList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    private (uint Id, Point Start, List<int> Pages)? _pagePress;
+    private bool _movingPages;
+
+    private void ThumbnailPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (args.DropResult != Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move ||
-            _document is not { } document || args.Items.Count == 0)
-        {
-            return;
-        }
+        if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch ||
+            (e.OriginalSource as FrameworkElement)?.DataContext is not ThumbnailItem item) return;
+        var point = e.GetCurrentPoint(ThumbList);
+        if (!point.Properties.IsLeftButtonPressed) return;
+        List<int> pages = ThumbList.SelectedItems.Contains(item)
+            ? ThumbList.SelectedItems.OfType<ThumbnailItem>().Select(t => t.PageIndex).Order().ToList()
+            : [item.PageIndex];
+        _pagePress = (e.Pointer.PointerId, point.Position, pages);
+    }
 
-        var moved = args.Items.OfType<ThumbnailItem>().ToList();
-        if (moved.Count == 0)
+    private void ThumbnailMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_pagePress is not { } press || press.Id != e.Pointer.PointerId) return;
+        var point = e.GetCurrentPoint(ThumbList);
+        if (!point.Properties.IsLeftButtonPressed) { EndThumbnailDrag(); return; }
+        if (!_movingPages)
         {
-            return;
+            if (Math.Abs(point.Position.Y - press.Start.Y) < 5) return;
+            if (!ThumbList.CapturePointer(e.Pointer)) return;
+            _movingPages = true;
         }
-        // Original page indices of the dragged items, and the block's landing
-        // position in the reordered collection (= final ordering).
-        var movedIndices = moved.Select(m => m.PageIndex).OrderBy(i => i).ToList();
-        int destIndex = moved.Min(m => _thumbnails.IndexOf(m));
+        e.Handled = true;
+        ShowInsertionGuide(point.Position);
+        if (ThumbList.ItemsPanelRoot is ItemsStackPanel panel)
+        {
+            if (point.Position.Y < 20 && panel.FirstVisibleIndex > 0)
+                ThumbList.ScrollIntoView(_thumbnails[panel.FirstVisibleIndex - 1]);
+            if (point.Position.Y > ThumbList.ActualHeight - 20 && panel.LastVisibleIndex + 1 < _thumbnails.Count)
+                ThumbList.ScrollIntoView(_thumbnails[panel.LastVisibleIndex + 1]);
+        }
+    }
 
+    private async void ThumbnailReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_pagePress is not { } press || press.Id != e.Pointer.PointerId) return;
+        bool moving = _movingPages;
+        EndThumbnailDrag();
+        if (!moving) return;
+        e.Handled = true;
+        var position = e.GetCurrentPoint(ThumbList).Position;
+        ThumbList.ReleasePointerCapture(e.Pointer);
+        if (position.X >= 0 && position.X < ThumbList.ActualWidth &&
+            position.Y >= 0 && position.Y < ThumbList.ActualHeight)
+            await MoveThumbnailsAsync(press.Pages, DropIndexFromPosition(position, out _));
+    }
+
+    private void EndThumbnailDrag()
+    {
+        _pagePress = null;
+        _movingPages = false;
+        InsertionGuide.Visibility = Visibility.Collapsed;
+    }
+
+    private void ThumbList_DragLeave(object sender, DragEventArgs e)
+        => InsertionGuide.Visibility = Visibility.Collapsed;
+
+    private async Task MoveThumbnailsAsync(List<int> movedIndices, int at)
+    {
+        if (_document is not { } document || movedIndices.Count == 0) return;
+        // PDFium expects the insertion index after removal of all selected pages.
+        int destIndex = at - movedIndices.Count(i => i < at);
         var map = BookmarkRemap.MovePermutation(document.PageCount, movedIndices, destIndex);
         bool isNoOp = true;
         for (int i = 0; i < map.Length && isNoOp; i++)
@@ -974,22 +1141,27 @@ public sealed partial class DocumentView : UserControl
 
     private void ThumbList_DragOver(object sender, DragEventArgs e)
     {
-        if (e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
-        {
-            e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
-            e.Handled = true; // ours — don't let the window-level "open as tab" handler take it
-        }
+        if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+        e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
+        e.Handled = true;
+        e.DragUIOverride.IsGlyphVisible = false;
+        e.DragUIOverride.IsCaptionVisible = false;
+        ShowInsertionGuide(e.GetPosition(ThumbList));
+    }
+
+    private void ShowInsertionGuide(Point position)
+    {
+        DropIndexFromPosition(position, out double edge);
+        GuideOffset.Y = Math.Clamp(edge - 9, 0, Math.Max(0, ThumbList.ActualHeight - 18));
+        InsertionGuide.Visibility = Visibility.Visible;
     }
 
     private async void ThumbList_Drop(object sender, DragEventArgs e)
     {
-        if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
-        {
-            return;
-        }
+        InsertionGuide.Visibility = Visibility.Collapsed;
+        int at = DropIndexFromPosition(e.GetPosition(ThumbList), out _);
+        if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
         e.Handled = true;
-
-        int at = DropIndexFromPosition(e.GetPosition(ThumbList));
         var items = await e.DataView.GetStorageItemsAsync();
         foreach (var item in items)
         {
@@ -1002,8 +1174,9 @@ public sealed partial class DocumentView : UserControl
     }
 
     /// <summary>Insertion index for a drop at a point in the (vertical) thumbnail list.</summary>
-    private int DropIndexFromPosition(Windows.Foundation.Point position)
+    private int DropIndexFromPosition(Windows.Foundation.Point position, out double edge)
     {
+        edge = 0;
         for (int i = 0; i < _thumbnails.Count; i++)
         {
             if (ThumbList.ContainerFromIndex(i) is ListViewItem container)
@@ -1011,8 +1184,10 @@ public sealed partial class DocumentView : UserControl
                 var top = container.TransformToVisual(ThumbList).TransformPoint(new Windows.Foundation.Point(0, 0));
                 if (position.Y < top.Y + container.ActualHeight / 2)
                 {
+                    edge = top.Y;
                     return i;
                 }
+                edge = top.Y + container.ActualHeight;
             }
         }
         return _thumbnails.Count;
@@ -1044,29 +1219,31 @@ public sealed partial class DocumentView : UserControl
         int insertAt = SelectedPageIndices() is { Count: > 0 } sel ? sel[^1] + 1 : _thumbnails.Count;
 
         var menu = new MenuFlyout();
-        AddMenuAction(menu, $"Copy {pages}", Symbol.Copy, () => _ = CopySelectedPagesAsync(cut: false));
-        AddMenuAction(menu, $"Cut {pages}", Symbol.Cut, () => _ = CopySelectedPagesAsync(cut: true));
+        AddMenuAction(menu, $"Copy {pages}", Symbol.Copy, () => _ = CopySelectedPagesAsync(cut: false), "Ctrl+C");
+        AddMenuAction(menu, $"Cut {pages}", Symbol.Cut, () => _ = CopySelectedPagesAsync(cut: true), "Ctrl+X");
         var paste = new MenuFlyoutItem
         {
             Text = PageClipboard.PageCount is > 1 and var n ? $"Paste {n} pages after" : "Paste after",
             Icon = new SymbolIcon(Symbol.Paste),
+            KeyboardAcceleratorTextOverride = "Ctrl+V",
             IsEnabled = PageClipboard.HasPages,
         };
         paste.Click += (_, _) => _ = PastePagesAsync(insertAt);
         menu.Items.Add(paste);
+        AddMenuAction(menu, "Insert blank page after", Symbol.Page, () => _ = InsertBlankPageAsync(insertAt));
         AddMenuAction(menu, "Insert PDF here…", Symbol.Add, () => _ = PickAndInsertPdfAsync(insertAt));
         menu.Items.Add(new MenuFlyoutSeparator());
         AddMenuAction(menu, $"Extract {pages} to a new file…", Symbol.Save,
             () => ExtractRequested?.Invoke(this, EventArgs.Empty));
-        AddMenuAction(menu, $"Delete {pages}", Symbol.Delete, () => _ = DeleteSelectedPagesAsync());
+        AddMenuAction(menu, $"Delete {pages}", Symbol.Delete, () => _ = DeleteSelectedPagesAsync(), "Delete");
 
         menu.ShowAt(ThumbList, e.GetPosition(ThumbList));
         e.Handled = true;
     }
 
-    private static void AddMenuAction(MenuFlyout menu, string text, Symbol icon, Action action)
+    private static void AddMenuAction(MenuFlyout menu, string text, Symbol icon, Action action, string shortcut = "")
     {
-        var item = new MenuFlyoutItem { Text = text, Icon = new SymbolIcon(icon) };
+        var item = new MenuFlyoutItem { Text = text, Icon = new SymbolIcon(icon), KeyboardAcceleratorTextOverride = shortcut };
         item.Click += (_, _) => action();
         menu.Items.Add(item);
     }
@@ -1074,7 +1251,7 @@ public sealed partial class DocumentView : UserControl
     private async Task PickAndInsertPdfAsync(int atIndex)
     {
         var picked = await Rune.Services.FilePickerHost.PickOpenAsync(
-            WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow!), ".pdf");
+            WinRT.Interop.WindowNative.GetWindowHandle(Owner), ".pdf");
         if (picked.Failed)
         {
             PageOpFailed?.Invoke(this, Rune.Services.FilePickerHost.FailureMessage);
@@ -1094,6 +1271,12 @@ public sealed partial class DocumentView : UserControl
     public event EventHandler? BookmarksChanged;
 
     /// <summary>Fills the pane from persisted state. First call wins (idempotent across tab switches).</summary>
+    public void ClearBookmarks()
+    {
+        _bookmarks.Clear();
+        RefreshPaneVisibility();
+    }
+
     public void LoadBookmarks(IEnumerable<Rune.Services.BookmarkEntry> entries)
     {
         if (_bookmarksLoaded)
@@ -1147,7 +1330,13 @@ public sealed partial class DocumentView : UserControl
 
     private void BookmarkList_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
     {
-        if (e.Key == Windows.System.VirtualKey.Delete && BookmarkList.SelectedItem is BookmarkItem item)
+        if (BookmarkList.SelectedItem is not BookmarkItem item) return;
+        if (e.Key == Windows.System.VirtualKey.F2)
+        {
+            e.Handled = true;
+            _ = RenameBookmarkAsync(item);
+        }
+        else if (e.Key == Windows.System.VirtualKey.Delete)
         {
             RemoveBookmark(item);
             e.Handled = true;
@@ -1162,9 +1351,9 @@ public sealed partial class DocumentView : UserControl
         }
 
         var menu = new MenuFlyout();
-        var rename = new MenuFlyoutItem { Text = "Rename", Icon = new SymbolIcon(Symbol.Rename) };
+        var rename = new MenuFlyoutItem { Text = "Rename", Icon = new SymbolIcon(Symbol.Rename), KeyboardAcceleratorTextOverride = "F2" };
         rename.Click += async (_, _) => await RenameBookmarkAsync(item);
-        var delete = new MenuFlyoutItem { Text = "Delete", Icon = new SymbolIcon(Symbol.Delete) };
+        var delete = new MenuFlyoutItem { Text = "Delete", Icon = new SymbolIcon(Symbol.Delete), KeyboardAcceleratorTextOverride = "Delete" };
         delete.Click += (_, _) => RemoveBookmark(item);
         menu.Items.Add(rename);
         menu.Items.Add(delete);
@@ -1223,7 +1412,8 @@ public sealed partial class DocumentView : UserControl
         OutlineTab.IsChecked = pane == SidebarPane.Chapters;
         BookmarksTab.IsChecked = pane == SidebarPane.Bookmarks;
 
-        ThumbList.Visibility = pane == SidebarPane.Thumbnails ? Visibility.Visible : Visibility.Collapsed;
+        ThumbList.Visibility = Split.IsPaneOpen && pane == SidebarPane.Thumbnails
+            ? Visibility.Visible : Visibility.Collapsed;
         OutlineTree.Visibility = pane == SidebarPane.Chapters && _hasOutline ? Visibility.Visible : Visibility.Collapsed;
         NoOutlineLabel.Visibility = pane == SidebarPane.Chapters && !_hasOutline ? Visibility.Visible : Visibility.Collapsed;
 

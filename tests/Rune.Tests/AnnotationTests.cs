@@ -13,6 +13,84 @@ public class AnnotationTests
     private static string TempPdf() => Path.Combine(Path.GetTempPath(), $"rune-annot-{Guid.NewGuid():N}.pdf");
 
     [Fact]
+    public void Highlight_LinesColorAndOpacitySurviveReopen()
+    {
+        string path = TempPdf();
+        try
+        {
+            using (var doc = PdfDocument.Open(CorpusPath("hello.pdf")))
+            {
+                doc.AddMarkup(0, MarkupKind.Highlight, [new(70, 50, 180, 15), new(70, 80, 90, 15)], 255, 210, 0, 102);
+                var yellow = doc.RenderPage(0, 1);
+                var hit = Assert.IsType<HighlightHit>(doc.FindHighlight(0, 100, 87));
+                Assert.Equal(2, hit.Lines.Length);
+                Assert.Null(doc.FindHighlight(0, 100, 72));
+                Assert.Null(doc.FindHighlight(0, 200, 87));
+                Assert.True(doc.EditHighlight(hit, (20, 200, 90, 153)));
+                var green = doc.RenderPage(0, 1);
+                Assert.False(yellow.Pixels.AsSpan(0, yellow.Stride * yellow.Height)
+                    .SequenceEqual(green.Pixels.AsSpan(0, green.Stride * green.Height)));
+                yellow.Return();
+                green.Return();
+                Assert.False(doc.EditHighlight(hit, null));
+                doc.SaveAs(path);
+            }
+            using var reopened = PdfDocument.Open(path);
+            reopened.RenderPage(0, 1).Return();
+            var saved = Assert.IsType<HighlightHit>(reopened.FindHighlight(0, 90, 56));
+            Assert.Equal(((byte)20, (byte)200, (byte)90, (byte)153), saved.Spec.Color);
+            Assert.True(reopened.EditHighlight(saved, null));
+            Assert.Empty(reopened.GetAnnotations(0));
+            reopened.AddAnnotationFromSpec(saved.Spec);
+            Assert.True(reopened.EditHighlight(saved, (255, 210, 0, 102)));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void SaveRecoveryCopy_KeepsEditsAndLeavesExistingSidecarAlone()
+    {
+        string source = TempPdf();
+        string? recovery = null;
+        try
+        {
+            File.Copy(CorpusPath("hello.pdf"), source);
+            File.WriteAllText(source + ".saving", "existing");
+            using var doc = PdfDocument.Open(source);
+            doc.AddMarkup(0, MarkupKind.Highlight, [new TextRect(70, 50, 240, 30)], 255, 210, 0, 102);
+            recovery = doc.SaveRecoveryCopy();
+            Assert.Equal(Path.GetDirectoryName(source), Path.GetDirectoryName(recovery));
+            Assert.Equal("existing", File.ReadAllText(source + ".saving"));
+            using var reopened = PdfDocument.Open(recovery);
+            Assert.Single(reopened.GetAnnotations(0));
+        }
+        finally
+        {
+            File.Delete(source);
+            File.Delete(source + ".saving");
+            if (recovery is not null) File.Delete(recovery);
+        }
+    }
+
+    [Fact]
+    public void SaveAs_DisposedDocumentDoesNotTruncateDestination()
+    {
+        string path = TempPdf();
+        try
+        {
+            File.WriteAllText(path, "existing");
+            var doc = PdfDocument.Open(CorpusPath("hello.pdf"));
+            doc.Dispose();
+            Assert.Throws<ObjectDisposedException>(() => doc.SaveAs(path));
+            Assert.Equal("existing", File.ReadAllText(path));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public void AddHighlight_SaveAs_Reopen_AnnotationPersists()
     {
         string saved = TempPdf();

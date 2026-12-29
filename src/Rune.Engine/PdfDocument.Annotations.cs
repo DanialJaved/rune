@@ -110,6 +110,7 @@ public sealed partial class PdfDocument
 
                     PdfiumNative.SetAnnotRect(annot, minL, minB, maxR, maxT);
                     PdfiumNative.SetAnnotColor(annot, r, g, b, a);
+                    if (kind == MarkupKind.Highlight) RememberHighlightColor(annot, (r, g, b, a));
                     PdfiumNative.SetAnnotPrintFlag(annot);
                 }
                 finally
@@ -413,7 +414,9 @@ public sealed partial class PdfDocument
                     }
 
                     PdfiumNative.GetAnnotRect(annot, out float l, out float t, out float r, out float b);
-                    PdfiumNative.GetAnnotColor(annot, out byte cr, out byte cg, out byte cb, out byte ca);
+                    if (!PdfiumNative.GetAnnotColor(annot, out byte cr, out byte cg, out byte cb, out byte ca)
+                        && subtype == PdfiumNative.AnnotHighlight && SavedHighlightColor(annot) is { } saved)
+                        (cr, cg, cb, ca) = saved;
 
                     var quads = new List<(float L, float B, float R, float T)>();
                     if (isMarkup)
@@ -563,6 +566,7 @@ public sealed partial class PdfDocument
                     }
 
                     PdfiumNative.SetAnnotColor(annot, spec.Color.R, spec.Color.G, spec.Color.B, spec.Color.A);
+                    if (spec.Subtype == PdfiumNative.AnnotHighlight) RememberHighlightColor(annot, spec.Color);
                     if (spec.BorderWidth > 0)
                     {
                         PdfiumNative.SetAnnotBorderWidth(annot, spec.BorderWidth);
@@ -591,30 +595,36 @@ public sealed partial class PdfDocument
     /// <paramref name="path"/>. The source file stays open; saving in place
     /// requires close → swap → reopen, which the app layer orchestrates.
     /// </summary>
-    public void SaveAs(string path)
+    public void SaveAs(string path) => StagedFile.Write(path, WriteCopy);
+
+    /// <summary>Stage edits beside the original for a same-volume replacement.</summary>
+    public string SaveRecoveryCopy() => StagedFile.Create(FilePath, WriteCopy);
+
+    private void WriteCopy(Stream stream)
     {
-        using var stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         lock (PdfiumLibrary.Lock)
         {
             ObjectDisposedException.ThrowIf(_handle == IntPtr.Zero, this);
-            // Commit any in-progress field edit BEFORE closing pages. PDFium
-            // keeps the value being typed in the focused widget, so saving with
-            // focus alive writes the field's previous value and silently drops
-            // what the user just entered.
-            if (_formEnv is { Handle: not 0, IsXfa: false } env)
-            {
-                PdfiumNative.FormKillFocus(env.Handle);
-            }
-            // Close pages so pending page-level state is flushed into the
-            // document before it is serialized.
-            ReleaseAllPagesLocked();
-            if (!PdfiumNative.SaveCopy(_handle, stream))
-            {
-                throw new PdfiumException("Saving the PDF failed.", 1);
-            }
+            WriteCopyLocked(stream);
         }
     }
 
-    /// <summary>Marks the document clean after a successful save-in-place swap.</summary>
-    public void MarkSaved() => IsDirty = false;
+    private void WriteCopyLocked(Stream stream)
+    {
+        // Commit any in-progress field edit BEFORE closing pages. PDFium
+        // keeps the value being typed in the focused widget, so saving with
+        // focus alive writes the field's previous value and silently drops
+        // what the user just entered.
+        if (_formEnv is { Handle: not 0, IsXfa: false } env)
+        {
+            PdfiumNative.FormKillFocus(env.Handle);
+        }
+        // Close pages so pending page-level state is flushed into the
+        // document before it is serialized.
+        ReleaseAllPagesLocked();
+        if (!PdfiumNative.SaveCopy(_handle, stream))
+        {
+            throw new PdfiumException("Saving the PDF failed.", 1);
+        }
+    }
 }

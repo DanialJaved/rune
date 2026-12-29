@@ -15,6 +15,9 @@ public sealed class RecentCard : INotifyPropertyChanged
     public string DisplayName { get; }
     public string Folder { get; }
 
+    // GridView exposes the item's string representation to UI Automation.
+    public override string ToString() => DisplayName;
+
     public RecentCard(string path, string displayName)
     {
         Path = path;

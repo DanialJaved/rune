@@ -8,6 +8,29 @@ public class PageEditTests
     private static string CorpusPath(string name) => Path.Combine(AppContext.BaseDirectory, "corpus", name);
 
     [Fact]
+    public void BlankPagePreservesSizeAndNeighboursThroughUndoRedoAndSave()
+    {
+        using var doc = PdfDocument.Open(CorpusPath("hello.pdf"));
+        var size = doc.GetPageSize(0);
+        var bytes = doc.BlankPageLike(0);
+        Assert.Equal(1, doc.InsertPages(bytes, 1));
+        doc.DeletePages([1]);
+        Assert.Contains("Page two", doc.ExtractText(1));
+        doc.InsertPages(bytes, 1);
+        string path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.pdf");
+        try
+        {
+            doc.SaveAs(path);
+            using var reopened = PdfDocument.Open(path);
+            Assert.Equal(3, reopened.PageCount);
+            Assert.Equal(size, reopened.GetPageSize(1));
+            Assert.True(string.IsNullOrWhiteSpace(reopened.ExtractText(1)));
+            Assert.Contains("Page two", reopened.ExtractText(2));
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public void DeletePages_RemovesAndReindexes()
     {
         using var doc = PdfDocument.Open(CorpusPath("hello.pdf")); // 2 pages

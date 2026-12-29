@@ -46,6 +46,35 @@ public class StampTests
         return pixels;
     }
 
+    [Theory]
+    [InlineData(0, 0, 0.1)]
+    [InlineData(0, 0, 5)]
+    [InlineData(-120, -60, 0.5)]
+    [InlineData(120, 60, 0.5)]
+    [InlineData(0, -180, 1)]
+    public void StampPreviewStaysInsidePage(double dx, double dy, double aspect)
+    {
+        var page = new DipRect(350, 24000, 300, 450);
+        var box = ViewerGeometry.StampBox(page, 630, 24430, dx, dy, 220, aspect, 5);
+        Assert.True(box.X >= page.X && box.Y >= page.Y);
+        Assert.True(box.Right <= page.Right && box.Bottom <= page.Bottom);
+        Assert.True(box.Width > 0);
+        Assert.Equal(aspect, box.Height / box.Width, 6);
+        if (dx == -120) Assert.Equal(new DipRect(510, 24370, 120, 60), box);
+        if (dy == -180) Assert.Equal(20, box.Width);
+    }
+
+    [Fact]
+    public void PlacementReturnsEditableIndexOfNewPicture()
+    {
+        using var doc = PdfDocument.Open(PixelAssert.CorpusPath("hello.pdf"));
+        doc.AddStamp(0, 10, 10, 90, 30, SolidBlack(90, 30), 90, 30);
+        doc.AddStamp(0, 40, 50, 90, 30, SolidBlack(90, 30), 90, 30, out var index);
+        Assert.Equal(1, index);
+        Assert.Equal(StampKind.Image, doc.GetStampKind(0, index));
+        Assert.NotNull(doc.ResizeStamp(0, index, 40, 50, 180, 60));
+    }
+
     [Fact]
     public void AddStamp_CreatesAStampAnnotation()
     {
@@ -351,6 +380,20 @@ public class StampTests
     /// the requested size. Re-creating builds a fresh appearance each time, so
     /// this has to hold for any number of resizes.
     /// </summary>
+    [Fact]
+    public void ResizeStamp_ShrinkThenEnlargePreservesSourcePixels()
+    {
+        using var doc = PdfDocument.Open(PixelAssert.CorpusPath("hello.pdf"));
+        var pixels = SolidBlack(400, 160);
+        for (int i = 0; i < pixels.Length; i += 8) pixels[i] = 255;
+        doc.AddStamp(0, 60, 400, 200, 80, pixels, 400, 160);
+        var small = doc.ResizeStamp(0, 0, 60, 400, 30, 12);
+        var large = doc.ResizeStamp(0, small!.Value.NewIndex, 60, 400, 400, 160);
+        var image = doc.TryReadStampImage(0, large!.Value.NewIndex);
+        Assert.NotNull(image);
+        Assert.Equal(pixels, image.Bgra);
+    }
+
     [Fact]
     public void ResizeStamp_RepeatedResizesDoNotCompound()
     {

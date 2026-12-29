@@ -8,7 +8,7 @@
     <AssemblyName>Rune</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\rune.ico</ApplicationIcon>
-    <Version>0.8.0</Version>
+    <Version>1.0.0</Version>
     <Platforms>x64;ARM64</Platforms>
     <!-- The RID must follow Platform, or a multi-arch Store bundle builds the
          ARM64 leg with win-x64 and fails (NETSDK1032). -->
@@ -21,6 +21,8 @@
     <AppxSymbolPackageEnabled>false</AppxSymbolPackageEnabled>
     <UseWinUI>true</UseWinUI>
     <EnableMsixTooling>true</EnableMsixTooling>
+    <!-- Program.cs redirects file activations before starting XAML. -->
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <!-- Default: unpackaged self-contained exe (dev + portable zip).
          Release MSIX overrides on the command line: -p:WindowsPackageType=MSIX -->
     <WindowsPackageType Condition="'$(WindowsPackageType)' == ''">None</WindowsPackageType>
@@ -91,7 +93,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Set the self-contained runtime without overriding the Windows SDK reference pack. -->
+    <FrameworkReference Update="Microsoft.NETCore.App" RuntimeFrameworkVersion="10.0.16" />
     <ProjectReference Include="..\Rune.Engine\Rune.Engine.csproj" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(RuneBenchmark)' == 'true' And '$(WindowsPackageType)' == 'None'">
+    <DefineConstants>$(DefineConstants);RUNE_BENCHMARK</DefineConstants>
+  </PropertyGroup>
 </Project>

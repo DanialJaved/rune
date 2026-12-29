@@ -140,6 +140,9 @@ public static class PdfiumNative
         return NativeMethods.FPDFAnnot_AppendAttachmentPoints(annot, ref quad) != 0;
     }
 
+    public static bool ClearNormalAppearance(IntPtr annot)
+        => NativeMethods.FPDFAnnot_SetAP(annot, 0, null) != 0;
+
     public static bool SetAnnotColor(IntPtr annot, byte r, byte g, byte b, byte a)
         => NativeMethods.FPDFAnnot_SetColor(annot, 0, r, g, b, a) != 0;
 
@@ -175,6 +178,9 @@ public static class PdfiumNative
 
     public static IntPtr CreateNewDocument() => NativeMethods.FPDF_CreateNewDocument();
 
+    public static IntPtr NewPage(IntPtr document, int index, double width, double height)
+        => NativeMethods.FPDFPage_New(document, index, width, height);
+
     /// <summary>Opens a document over a caller-pinned buffer (pin for the document's whole life).</summary>
     public static IntPtr LoadMemDocument(IntPtr pinnedData, long size, string? password)
         => NativeMethods.FPDF_LoadMemDocument64(pinnedData, (UIntPtr)size, password);
@@ -184,6 +190,7 @@ public static class PdfiumNative
     /// <summary>Writes a full (non-incremental) copy of the document to the stream.</summary>
     public static bool SaveCopy(IntPtr document, Stream output)
     {
+        bool writeFailed = false;
         int WriteBlock(IntPtr pThis, IntPtr data, uint size)
         {
             try
@@ -198,6 +205,7 @@ public static class PdfiumNative
             }
             catch
             {
+                writeFailed = true;
                 return 0; // never let an exception cross the native boundary
             }
         }
@@ -212,7 +220,7 @@ public static class PdfiumNative
         };
         bool ok = NativeMethods.FPDF_SaveAsCopy(document, ref fileWrite, NativeMethods.FPDF_SAVE_NO_INCREMENTAL) != 0;
         GC.KeepAlive(callback);
-        return ok;
+        return ok && !writeFailed;
     }
 
     public static void CloseDocument(IntPtr document) => NativeMethods.FPDF_CloseDocument(document);
@@ -589,7 +597,20 @@ public static class PdfiumNative
     public static (byte[] Bgra, int Width, int Height)? TryReadImagePixels(
         IntPtr document, IntPtr page, IntPtr imageObject)
     {
-        IntPtr bitmap = NativeMethods.FPDFImageObj_GetRenderedBitmap(document, page, imageObject);
+        // PDFium renders at the object's placed dimensions. Read at one
+        // point per source pixel so shrinking a picture never discards detail.
+        IntPtr bitmap = IntPtr.Zero;
+        if (NativeMethods.FPDFImageObj_GetImagePixelSize(imageObject, out uint w, out uint h) != 0 &&
+            NativeMethods.FPDFPageObj_GetMatrix(imageObject, out var original) != 0)
+        {
+            if (w == 0 || h == 0 || (ulong)w * h > 64 * 1024 * 1024) return null;
+            var native = new NativeMethods.ImageMatrix { A = w, D = h };
+            if (NativeMethods.FPDFPageObj_SetMatrix(imageObject, native) != 0)
+            {
+                try { bitmap = NativeMethods.FPDFImageObj_GetRenderedBitmap(document, page, imageObject); }
+                finally { NativeMethods.FPDFPageObj_SetMatrix(imageObject, original); }
+            }
+        }
         if (bitmap == IntPtr.Zero)
         {
             bitmap = NativeMethods.FPDFImageObj_GetBitmap(imageObject);

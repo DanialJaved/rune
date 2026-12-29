@@ -36,7 +36,8 @@ public sealed partial class PdfDocument : IDisposable
         _pageSizes = new (float, float)[PageCount];
         for (int i = 0; i < PageCount; i++)
         {
-            if (!PdfiumNative.TryGetPageSize(_handle, i, out float w, out float h) || w <= 0 || h <= 0)
+            if (!PdfiumNative.TryGetPageSize(_handle, i, out float w, out float h) ||
+                !float.IsFinite(w) || !float.IsFinite(h) || w <= 0 || h <= 0)
             {
                 (w, h) = (612f, 792f); // broken page entry: pretend US Letter
             }
@@ -52,14 +53,22 @@ public sealed partial class PdfDocument : IDisposable
         var fileAccess = new FileAccessAdapter(path);
         lock (PdfiumLibrary.Lock)
         {
-            IntPtr handle = PdfiumNative.LoadCustomDocument(fileAccess, password);
-            if (handle == IntPtr.Zero)
+            IntPtr handle = IntPtr.Zero;
+            try
             {
-                var error = PdfiumNative.LastError();
-                fileAccess.Dispose();
-                throw error;
+                handle = PdfiumNative.LoadCustomDocument(fileAccess, password);
+                if (handle == IntPtr.Zero) throw PdfiumNative.LastError();
+                // PDFium accepts an empty page tree, but navigation requires a first page.
+                if (PdfiumNative.GetPageCount(handle) <= 0)
+                    throw new PdfiumException("This PDF contains no pages.", 0);
+                return new PdfDocument(path, fileAccess, handle);
             }
-            return new PdfDocument(path, fileAccess, handle);
+            catch
+            {
+                if (handle != IntPtr.Zero) PdfiumNative.CloseDocument(handle);
+                fileAccess.Dispose();
+                throw;
+            }
         }
     }
 
@@ -420,13 +429,19 @@ public sealed partial class PdfDocument : IDisposable
             }
             try
             {
+                int totalChars = PdfiumNative.TextCountChars(textPage);
                 const int MaxHitsPerPage = 5000;
                 while (hits.Count < MaxHitsPerPage && PdfiumNative.TextFindNext(handle))
                 {
                     int idx = PdfiumNative.TextSchResultIndex(handle);
                     int len = PdfiumNative.TextSchCount(handle);
                     var rects = CollectRangeRects(textPage, page, w, h, idx, len);
-                    hits.Add(new SearchHit(pageIndex, idx, len, rects));
+                    int start = Math.Max(0, idx - 24);
+                    int count = Math.Min(88, totalChars - start);
+                    var excerpt = count > 0 ? PdfiumNative.TextGetText(textPage, start, count)
+                        .Replace('\r', ' ').Replace('\n', ' ') : "";
+                    hits.Add(new SearchHit(pageIndex, idx, len, rects)
+                        .WithContext(excerpt, idx - start, start + count < totalChars));
                 }
             }
             finally

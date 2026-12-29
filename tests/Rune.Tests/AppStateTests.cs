@@ -1,9 +1,24 @@
+using Rune.Engine;
 using Rune.Services;
 
 namespace Rune.Tests;
 
 public class AppStateTests
 {
+    [Fact]
+    public void WeeklyReminderWaitsSevenDaysAndRespectsOptOut()
+    {
+        var settings = new AppSettings();
+        var start = settings.SupportIntervalStartUtc;
+        Assert.False(settings.TryShowSupportReminder(start));
+        Assert.False(settings.TryShowSupportReminder(start.AddDays(7).AddSeconds(-1)));
+        Assert.True(settings.TryShowSupportReminder(start.AddDays(7)));
+        Assert.False(settings.TryShowSupportReminder(start.AddDays(9)));
+        Assert.True(settings.TryShowSupportReminder(start.AddDays(14)));
+        settings.WeeklySupportReminder = false;
+        Assert.False(settings.TryShowSupportReminder(start.AddYears(1)));
+    }
+
     [Fact]
     public void Remember_MovesFileToTopAndUpdatesPosition()
     {
@@ -65,12 +80,17 @@ public class AppStateTests
         {
             var store = new AppStateStore(dir);
             var state = new AppState();
-            state.Remember(@"C:\doc.pdf", "doc.pdf", 12, 1.25, 2, 0.33);
+            state.Remember(@"C:\doc.pdf", "doc.pdf", 12, 1.25, 2, 0.33, ReadingLayout.FacingWithCover, paged: true);
             state.Session = new SessionState { OpenPaths = [@"C:\doc.pdf"], ActiveIndex = 0 };
+            Assert.False(state.Settings.KeepAwakeWhileReading);
+            state.Settings.KeepAwakeWhileReading = true;
             store.Save(state);
 
             var reloaded = new AppStateStore(dir).Load();
+            Assert.Equal(ReadingLayout.FacingWithCover, reloaded.Recents[0].LayoutMode);
+            Assert.True(reloaded.Recents[0].Paged);
 
+            Assert.True(reloaded.Settings.KeepAwakeWhileReading);
             Assert.Single(reloaded.Recents);
             Assert.Equal(12, reloaded.Recents[0].PageIndex);
             Assert.Equal(1.25, reloaded.Recents[0].Zoom);
@@ -81,6 +101,50 @@ public class AppStateTests
         {
             Directory.Delete(dir, recursive: true);
         }
+    }
+
+    [Fact]
+    public void WindowPlacement_RoundTripsNormalBoundsAndMaximizedState()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "rune-test-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var placement = new WindowPlacementState(-1500, 100, 1200, 900, true);
+            var store = new AppStateStore(dir);
+            store.Save(new AppState { WindowPlacement = placement });
+
+            Assert.Equal(placement, store.Load().WindowPlacement);
+            Assert.Equal(placement, placement.FitToWorkArea(-1920, 0, 1920, 1080));
+            Assert.Equal(new WindowPlacementState(0, 100, 1200, 800, true),
+                placement.FitToWorkArea(0, 100, 1600, 800));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void WindowPlacement_AbsoluteAndRelativeMonitorWorkAreasResolveToScreenCoordinates()
+    {
+        Assert.Equal((2580, 0), WindowPlacementState.ScreenWorkAreaOrigin(
+            2560, 0, 1600, 1200, 2580, 0, 1580, 1152));
+        Assert.Equal((2580, 0), WindowPlacementState.ScreenWorkAreaOrigin(
+            2560, 0, 1600, 1200, 20, 0, 1580, 1152));
+        Assert.Equal((-1920, 40), WindowPlacementState.ScreenWorkAreaOrigin(
+            -1920, 0, 1920, 1080, -1920, 40, 1920, 1040));
+        Assert.Equal((-1920, 40), WindowPlacementState.ScreenWorkAreaOrigin(
+            -1920, 0, 1920, 1080, 0, 40, 1920, 1040));
+    }
+
+    [Fact]
+    public void WindowPlacement_ClampsOffscreenAndOversizedBoundsToAvailableDisplay()
+    {
+        var placement = new WindowPlacementState(3100, -600, 2400, 1300, false);
+        Assert.Equal(new WindowPlacementState(100, 50, 1800, 960, false),
+            placement.FitToWorkArea(100, 50, 1800, 960));
+        Assert.False(new WindowPlacementState(0, 0, 0, 800, false).IsValid);
+        Assert.Null(new AppState().WindowPlacement);
     }
 
     [Fact]
@@ -121,6 +185,7 @@ public class AppStateTests
             var state = new AppStateStore(dir).Load();
 
             Assert.True(state.Settings.SignatureRemoveBackground);
+            Assert.True(state.Settings.OpenExternalFilesInTabs);
             Assert.Equal("Dark", state.Settings.Theme); // the file's own keys still win
         }
         finally

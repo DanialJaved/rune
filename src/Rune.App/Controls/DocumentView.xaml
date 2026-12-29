@@ -2,6 +2,7 @@
     x:Class="Rune.Controls.DocumentView"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:engine="using:Rune.Engine"
     xmlns:controls="using:Rune.Controls">
 
     <SplitView
@@ -14,6 +15,7 @@
 
         <SplitView.Pane>
             <Grid>
+            <Grid x:Name="NavigationPane">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="*" />
                     <RowDefinition Height="Auto" />
@@ -22,19 +24,20 @@
                 <!-- Pane content: one of thumbnails / chapters / bookmarks -->
                 <ListView
                     x:Name="ThumbList"
+                    Visibility="Collapsed"
                     Grid.Row="0"
                     SelectionMode="Extended"
                     Padding="4,8"
-                    CanDragItems="True"
-                    CanReorderItems="True"
                     AllowDrop="True"
                     ContainerContentChanging="ThumbList_ContainerContentChanging"
                     SelectionChanged="ThumbList_SelectionChanged"
-                    DragItemsCompleted="ThumbList_DragItemsCompleted"
-                    DragOver="ThumbList_DragOver"
-                    Drop="ThumbList_Drop"
+                    DragLeave="ThumbList_DragLeave"
                     RightTapped="ThumbList_RightTapped"
                     KeyDown="ThumbList_KeyDown">
+                    <ListView.ItemsPanel>
+                        <!-- Realize one extra viewport divided across both sides. -->
+                        <ItemsPanelTemplate><ItemsStackPanel CacheLength="1" /></ItemsPanelTemplate>
+                    </ListView.ItemsPanel>
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="controls:ThumbnailItem">
                             <StackPanel HorizontalAlignment="Center" Spacing="4" Padding="0,6">
@@ -74,6 +77,16 @@
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
+                <Grid x:Name="InsertionGuide" Height="18" VerticalAlignment="Top"
+                      Margin="16,0" IsHitTestVisible="False" Visibility="Collapsed" Opacity="0.8">
+                    <Grid.RenderTransform><TranslateTransform x:Name="GuideOffset" /></Grid.RenderTransform>
+                    <Border Background="{ThemeResource AccentFillColorDefaultBrush}" Height="1" />
+                    <Border Width="18" Height="18" CornerRadius="9" BorderThickness="1"
+                            BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                            Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+                        <FontIcon Glyph="&#xE710;" FontSize="10" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    </Border>
+                </Grid>
 
                 <TreeView
                     x:Name="OutlineTree"
@@ -160,26 +173,39 @@
                         Style="{StaticResource SidebarTabStyle}"
                         IsChecked="True"
                         Click="ThumbsTab_Click"
-                        AutomationProperties.Name="Page thumbnails" ToolTipService.ToolTip="Thumbnails">
-                        <FontIcon Glyph="&#xE8A9;" FontSize="14" />
+                        AutomationProperties.Name="Page thumbnails" ToolTipService.ToolTip="Show page thumbnails">
+                        <Path Style="{StaticResource ReaderGlyph}" Stroke="{Binding Foreground, ElementName=ThumbsTab}"
+                      Data="M3 3H8V8H3Z M12 3H17V8H12Z M3 12H8V17H3Z M12 12H17V17H12Z" />
                     </ToggleButton>
                     <ToggleButton
                         x:Name="OutlineTab"
                         Grid.Column="1"
                         Style="{StaticResource SidebarTabStyle}"
                         Click="OutlineTab_Click"
-                        AutomationProperties.Name="Chapters" ToolTipService.ToolTip="Chapters">
-                        <FontIcon Glyph="&#xE8FD;" FontSize="14" />
+                        AutomationProperties.Name="Chapters" ToolTipService.ToolTip="Show chapters">
+                        <Path Style="{StaticResource ReaderGlyph}" Stroke="{Binding Foreground, ElementName=OutlineTab}"
+                      Data="M3 4H4 M8 4H17 M3 10H4 M8 10H17 M3 16H4 M8 16H17" />
                     </ToggleButton>
                     <ToggleButton
                         x:Name="BookmarksTab"
                         Grid.Column="2"
                         Style="{StaticResource SidebarTabStyle}"
                         Click="BookmarksTab_Click"
-                        AutomationProperties.Name="Bookmarks" ToolTipService.ToolTip="Bookmarks">
-                        <FontIcon Glyph="&#xE8A4;" FontSize="14" />
+                        AutomationProperties.Name="Bookmarks" ToolTipService.ToolTip="Show bookmarks">
+                        <ContentPresenter Content="{Binding Foreground, ElementName=BookmarksTab}" ContentTemplate="{StaticResource BookmarksGlyph}" />
                     </ToggleButton>
                 </Grid>
+            </Grid>
+            <Thumb Width="6" HorizontalAlignment="Right" DragDelta="PaneGrip_DragDelta"
+                   AutomationProperties.Name="Resize sidebar" ToolTipService.ToolTip="Drag to resize sidebar">
+                <Thumb.Template>
+                    <ControlTemplate TargetType="Thumb">
+                        <Grid Background="Transparent">
+                            <Border Width="3" Height="36" CornerRadius="2" Background="{ThemeResource TextFillColorTertiaryBrush}" />
+                        </Grid>
+                    </ControlTemplate>
+                </Thumb.Template>
+            </Thumb>
             </Grid>
         </SplitView.Pane>
 

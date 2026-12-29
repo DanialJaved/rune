@@ -28,6 +28,7 @@ public sealed class ThumbnailItem : INotifyPropertyChanged
 
     public int PageIndex { get; }
     public string Label => (PageIndex + 1).ToString();
+    public override string ToString() => $"Page {Label}";
     public float PageWidthPt { get; }
     public float PageHeightPt { get; }
 

@@ -25,6 +25,8 @@ public sealed partial class MainWindow : Window
     private readonly AppStateStore _store = new(StateDirOverride);
     private readonly AppState _state;
     private readonly Dictionary<DocumentView, RecentFile?> _pendingRestore = [];
+    private readonly List<string> _closedTabs = [];
+    private bool _readingFullScreen;
 
     private PdfViewer? _activeViewer;
     private bool _suppressPageBox;
@@ -32,14 +34,16 @@ public sealed partial class MainWindow : Window
 
     // Find-in-document state.
     private CancellationTokenSource? _searchCts;
-    private List<SearchHit> _searchHits = [];
+    private readonly System.Collections.ObjectModel.ObservableCollection<SearchHit> _searchHits = [];
     private int _activeHitIndex = -1;
 
     private PrintService? _printService;
     private ShareService? _shareService;
     private DateTime _lastGPress = DateTime.MinValue; // vim "gg" sequence
 
-    public MainWindow()
+    public MainWindow() : this(null) { }
+
+    private MainWindow(AppState? sharedState)
     {
         InitializeComponent();
 
@@ -49,9 +53,22 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TitleBarDragArea);
         SizeChanged += (_, _) => UpdateCaptionClearance();
 
-        _state = _store.Load();
+        _state = sharedState ?? _store.Load();
+        WindowsById.Add(AppWindow.Id, this);
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState != WindowActivationState.Deactivated) App.MainWindow = this;
+        };
+        TipLink.NavigateUri = SupportUri;
+        TipLink.Click += (_, _) => SupportReminder.IsOpen = false;
         ApplyTheme(_state.Settings.Theme);
         NightButton.IsChecked = _state.Settings.NightMode;
+        if (sharedState is not null)
+        {
+            _placementReady = true;
+            CaptureWindowPlacement(); // a detached window gets native default placement
+        }
+        UpdateTabEdgeHitArea();
 
         // With the theme set to "System", flipping Windows' theme changes
         // ActualTheme without going through ApplyTheme — the caption buttons
@@ -59,6 +76,7 @@ public sealed partial class MainWindow : Window
         ((FrameworkElement)Content).ActualThemeChanged += (s, _) => ApplyThemeToChrome(s.ActualTheme);
 
         RegisterAccelerators();
+        PageBox.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(PageBox_KeyDown), handledEventsToo: true);
         ((UIElement)Content).KeyDown += Content_KeyDown;
         // Tunneling handler: navigation keys must reach the document even when
         // focus sits on the tab strip or a toolbar button (those controls eat
@@ -72,11 +90,18 @@ public sealed partial class MainWindow : Window
         Tabs.AddHandler(UIElement.PointerPressedEvent,
             new PointerEventHandler(Tabs_PointerPressed), handledEventsToo: true);
 
-        PopulateRecents();
-
-        Activated += MainWindow_FirstActivated;
+        if (sharedState is null) Activated += MainWindow_FirstActivated;
+        else _startupComplete = true;
         Closed += MainWindow_Closed;
         AppWindow.Closing += AppWindow_Closing;
+        VisibilityChanged += (_, _) => UpdateReadingPower();
+        AppWindow.Changed += (_, e) =>
+        {
+            if (_closed) return;
+            CaptureWindowPlacement();
+            UpdateTabEdgeHitArea();
+            if (e.DidPresenterChange || e.DidVisibilityChange || e.DidSizeChange) UpdateReadingPower();
+        };
     }
 
     private bool _closeApproved;
@@ -85,7 +110,8 @@ public sealed partial class MainWindow : Window
     {
         try
         {
-            if (_closeApproved || AllDocumentViews().All(v => !v.IsDirty))
+            CaptureWindowPlacement();
+            if (_closeApproved || AllDocumentViews().All(v => !v.IsDirty && !v.Viewer.HasPendingText))
             {
                 return;
             }
@@ -112,6 +138,16 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task<bool> EnsureSafeToCloseAsync()
     {
+        foreach (var tab in Tabs.TabItems.OfType<TabViewItem>().ToArray())
+        {
+            if (tab.Tag is DocumentView open && open.Viewer.HasPendingText && !await open.Viewer.CommitTextAsync())
+            {
+                Tabs.SelectedItem = tab;
+                _showHome = false;
+                UpdateStartPageVisibility();
+                return false;
+            }
+        }
         var dirty = AllDocumentViews().Where(v => v.IsDirty).ToList();
         if (dirty.Count == 0)
         {
@@ -134,7 +170,7 @@ public sealed partial class MainWindow : Window
                 }
                 catch (Exception ex)
                 {
-                    ShowError($"Save failed: {ex.Message}");
+                    ReportSaveFailure(view, ex);
                     return false;
                 }
             }
@@ -193,6 +229,7 @@ public sealed partial class MainWindow : Window
         double scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
         double inset = AppWindow.TitleBar.RightInset / scale;
         TitleBarDragArea.MinWidth = Math.Max(48, inset + 48);
+        UpdateTabEdgeHitArea();
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -206,9 +243,15 @@ public sealed partial class MainWindow : Window
             return;
         }
         _sessionRestored = true;
+        CaptureWindowPlacement();
         try
         {
             await RestoreSessionAsync();
+            _startupComplete = true;
+            DispatcherQueue.TryEnqueue(MaybeShowSupportReminder);
+#if RUNE_BENCHMARK
+            if (StateDirOverride is not null) await BenchmarkAsync(StateDirOverride);
+#endif
         }
         catch (Exception ex)
         {
@@ -219,8 +262,18 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// A file activation opens its own documents, not the previous session.
+    /// The caller sets this before Activate; a bare launch may restore tabs.
+    /// </summary>
+    internal bool RestoreSessionOnStartup { get; set; } = true;
+
     private async Task RestoreSessionAsync()
     {
+        if (!RestoreSessionOnStartup)
+        {
+            return; // the requested file will establish the tab/home state
+        }
         if (!_state.Settings.RestoreSession)
         {
             UpdateStartPageVisibility();
@@ -250,6 +303,11 @@ public sealed partial class MainWindow : Window
 
     private void MainWindow_Closed(object sender, WindowEventArgs e)
     {
+        _closed = true;
+        WindowsById.Remove(AppWindow.Id);
+        if (App.MainWindow == this) App.MainWindow = WindowsById.Values.FirstOrDefault();
+        _searchCts?.Cancel();
+        _presentationPower.Dispose();
         // Persist each open document's position, then the session itself.
         var openPaths = new List<string>();
         foreach (var obj in Tabs.TabItems)
@@ -261,11 +319,16 @@ public sealed partial class MainWindow : Window
                 view.Close();
             }
         }
+        foreach (var other in WindowsById.Values) openPaths.AddRange(other.AllDocumentViews().Select(v => v.FilePath));
         _state.Session = new SessionState
         {
             OpenPaths = openPaths,
             ActiveIndex = Math.Max(0, Tabs.SelectedIndex),
         };
+        if (_windowPlacement is { IsValid: true } placement)
+        {
+            _state.WindowPlacement = placement;
+        }
         _store.Save(_state);
         _thumbnails.Dispose(); // stops the homepage cache's PDFium thread
     }
@@ -278,7 +341,7 @@ public sealed partial class MainWindow : Window
         }
         var viewer = view.Viewer;
         _state.Remember(view.FilePath, view.DisplayName,
-            viewer.CurrentPage, viewer.Zoom, viewer.ViewRotation, viewer.ScrollFraction);
+            viewer.CurrentPage, viewer.Zoom, viewer.ViewRotation, viewer.ScrollFraction, viewer.LayoutMode, viewer.Paged);
         // The open view owns the truth about bookmarks while it lives.
         if (_state.FindRecent(view.FilePath) is { } entry)
         {
@@ -288,62 +351,169 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- tabs
 
-    private void AddTab(string path, RecentFile? restore, bool select)
+    private static readonly Dictionary<WindowId, MainWindow> WindowsById = [];
+
+    private void BindView(DocumentView view)
     {
-        var view = new DocumentView(path);
-        _pendingRestore[view] = restore;
-        view.OpenSidebarOnLoad = _state.Settings.SidebarOpenByDefault;
+        view.Owner = this;
+        view.Viewer.MiddleMouseDragScroll = _state.Settings.MiddleMouseDragScroll;
         view.Viewer.LinkActivated += Viewer_LinkActivated;
-        view.Viewer.NightMode = _state.Settings.NightMode;
-        SeedToolStyles(view.Viewer);
-        view.Viewer.DocumentEdited += (_, _) => UpdateDirtyIndicator(view);
-        view.Viewer.ActiveToolChanged += (_, tool) => SyncToolButtons(tool);
+        view.Viewer.NoteRequested += Viewer_NoteRequested;
+        view.Viewer.FormAppearanceRequested += Viewer_FormAppearanceRequested;
+        AttachTextTool(view.Viewer);
+    }
+
+    private void UnbindView(DocumentView view)
+    {
+        view.Viewer.LinkActivated -= Viewer_LinkActivated;
+        view.Viewer.NoteRequested -= Viewer_NoteRequested;
+        view.Viewer.FormAppearanceRequested -= Viewer_FormAppearanceRequested;
+        DetachTextTool(view.Viewer);
+    }
+
+    // Native tear-out requests and activates a provisional window even on
+    // click. Use ordinary drag/drop so only a completed drop creates one.
+    private const string DraggedTab = "Rune.DocumentTab";
+
+    private void StartTabDrag(TabView sender, TabViewTabDragStartingEventArgs args)
+    {
+        args.Data.Properties.Add(DraggedTab, args.Tab);
+        args.Data.RequestedOperation = DataPackageOperation.Move;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int key);
+
+    private void DetachDroppedTab(TabView sender, TabViewTabDroppedOutsideEventArgs args)
+    {
+        // WinUI raises TabDroppedOutside for every None result, including
+        // Escape. A cancelled mouse drag can complete before button release.
+        if (GetAsyncKeyState((int)VirtualKey.Escape) < 0 ||
+            GetAsyncKeyState((int)VirtualKey.LeftButton) < 0) return;
+
+        if (_closed || args.Tab is not { Tag: DocumentView view } tab ||
+            view.Owner != this || !Tabs.TabItems.Contains(tab)) return;
+
+        var window = new MainWindow(_state);
+        string icon = Path.Combine(AppContext.BaseDirectory, "Assets", "rune.ico");
+        if (File.Exists(icon)) window.AppWindow.SetIcon(icon);
+        window.TakeTab(tab, 0);
+        window.Activate();
+    }
+
+    private TabViewItem? IncomingTab(DragEventArgs args) =>
+        args.DataView.Properties.TryGetValue(DraggedTab, out var item) &&
+        item is TabViewItem { Tag: DocumentView view } tab && view.Owner != this &&
+        !view.Owner._closed && view.Owner.Tabs.TabItems.Contains(tab) ? tab : null;
+
+    private void AllowTabDrop(object sender, DragEventArgs args)
+    {
+        if (IncomingTab(args) == null) return;
+        args.AcceptedOperation = DataPackageOperation.Move;
+        args.Handled = true;
+    }
+
+    private void ReceiveTab(object sender, DragEventArgs args)
+    {
+        if (IncomingTab(args) is not { } tab) return;
+        int index = 0;
+        foreach (var target in Tabs.TabItems.OfType<TabViewItem>())
+        {
+            if (args.GetPosition(target).X < target.ActualWidth / 2) break;
+            index++;
+        }
+        args.AcceptedOperation = DataPackageOperation.Move;
+        args.Handled = true;
+        TakeTab(tab, index);
+    }
+
+    private void TakeTab(TabViewItem tab, int index)
+    {
+        if (tab.Tag is not DocumentView view || view.Owner == this) return;
+        var source = view.Owner;
+        // Transfer the live view so edits, undo history and scroll state travel together.
+        source.UnbindView(view);
+        if (source._pendingRestore.Remove(view, out var restore)) _pendingRestore[view] = restore;
+        if (ReferenceEquals(source.DocHost.Content, view)) source.DocHost.Content = null;
+        source.Tabs.TabItems.Remove(tab);
+        BindView(view);
+        UpdateTabHeightForEdgeHitArea(tab);
+        Tabs.TabItems.Insert(Math.Clamp(index, 0, Tabs.TabItems.Count), tab);
+        Tabs.SelectedItem = tab;
+        if (source.Tabs.TabItems.Count == 0)
+        {
+            source.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!source._closed && source.Tabs.TabItems.Count == 0) source.Close();
+            });
+        }
+    }
+
+    private static void ConnectViewEvents(DocumentView view)
+    {
+        view.Viewer.DocumentEdited += (_, _) => view.Owner.UpdateDirtyIndicator(view);
+        view.Viewer.ActiveToolChanged += (_, tool) =>
+        {
+            if (view == view.Owner.CurrentView) view.Owner.SyncToolButtons(tool);
+        };
         view.Viewer.StampPlaced += (_, widthPt) =>
         {
             // Which setting this lands in depends on what was armed, and the
             // shell is what armed it, so the viewer does not need to know.
             if (view.Viewer.ActiveTool == AnnotationTool.Image)
             {
-                _state.Settings.ImageWidthPt = widthPt;
+                view.Owner._state.Settings.ImageWidthPt = widthPt;
             }
             else
             {
-                _state.Settings.SignatureWidthPt = widthPt;
+                view.Owner._state.Settings.SignatureWidthPt = widthPt;
             }
-            _store.Save(_state);
+            view.Owner._store.Save(view.Owner._state);
         };
-        view.SignaturesRead += (_, _) => UpdateToolbarForActive();
-        view.Viewer.NoteRequested += Viewer_NoteRequested;
-        view.Viewer.FormAppearanceRequested += Viewer_FormAppearanceRequested;
-        AttachTextTool(view.Viewer);
-        view.BookmarksChanged += (_, _) => PersistBookmarks(view);
+        view.SignaturesRead += (_, _) => view.Owner.UpdateToolbarForActive();
+        view.BookmarksChanged += (_, _) => view.Owner.PersistBookmarks(view);
         view.PagesEdited += (_, _) =>
         {
-            UpdateDirtyIndicator(view);
-            if (view == CurrentView)
+            view.Owner.UpdateDirtyIndicator(view);
+            if (view == view.Owner.CurrentView)
             {
-                UpdateToolbarForActive(); // page count / current page changed
+                view.Owner.UpdateToolbarForActive(); // page count / current page changed
             }
         };
-        view.PageOpFailed += (_, message) => ShowError(message);
-        view.ExtractRequested += (_, _) => _ = ExtractPagesAsync(view);
+        view.PageOpFailed += (_, message) => view.ShowNotice(view.DisplayName, message, InfoBarSeverity.Error);
+        view.ExtractRequested += (_, _) => _ = view.Owner.ExtractPagesAsync(view);
         view.UndoStateChanged += (_, _) =>
         {
-            if (view == CurrentView)
+            if (view == view.Owner.CurrentView)
             {
-                UpdateUndoMenu();
+                view.Owner.UpdateUndoMenu();
             }
         };
-        view.Loaded2 += (_, _) => { if (view == CurrentView) { UpdateToolbarForActive(); } };
 
-        // Tabs are strip-only (they live in the title bar); the view itself
-        // is swapped into DocHost on selection. Tag carries the association.
+    }
+
+    private void AddTab(string path, RecentFile? restore, bool select)
+    {
+        var view = new DocumentView(path);
+        _pendingRestore[view] = restore;
+        view.OpenSidebarOnLoad = _state.Settings.SidebarOpenByDefault;
+        view.Viewer.SetReadingTool(_state.Settings.UseHandToolByDefault);
+        view.Viewer.NightMode = _state.Settings.NightMode;
+        SeedToolStyles(view.Viewer);
+        BindView(view);
+        ConnectViewEvents(view);
+
+        // WinUI resolves a drag by matching Content when the item has no
+        // data context. Shared null content resolves to the first tab.
+        // Keep the actual viewer in DocHost and give each tab a distinct token.
         var tab = new TabViewItem
         {
             Header = view.DisplayName,
+            Content = new Grid { Visibility = Visibility.Collapsed },
             Tag = view,
             IconSource = new SymbolIconSource { Symbol = Symbol.Document },
         };
+        UpdateTabHeightForEdgeHitArea(tab);
         Tabs.TabItems.Add(tab);
         if (select)
         {
@@ -352,7 +522,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Opens a path in a new tab, or activates the existing tab if already open.</summary>
-    private async void OpenOrActivate(string path)
+    private async void OpenOrActivate(string path, double? initialZoom = null)
     {
         foreach (var obj in Tabs.TabItems)
         {
@@ -360,11 +530,25 @@ public sealed partial class MainWindow : Window
                 string.Equals(v.FilePath, path, StringComparison.OrdinalIgnoreCase))
             {
                 Tabs.SelectedItem = tabItem;
+                _showHome = false;
+                UpdateStartPageVisibility();
                 return;
             }
         }
 
-        AddTab(path, _state.FindRecent(path), select: true);
+        var restore = _state.FindRecent(path);
+        if (initialZoom is double zoom)
+        {
+            restore = new RecentFile
+            {
+                Path = path, Zoom = zoom, Rotation = restore?.Rotation ?? 0,
+                LayoutMode = restore?.LayoutMode ?? ReadingLayout.Single,
+                Paged = restore?.Paged ?? false,
+                PageIndex = restore?.PageIndex ?? 0,
+                ScrollFraction = restore?.ScrollFraction ?? 0
+            };
+        }
+        AddTab(path, restore, select: true);
         UpdateStartPageVisibility();
         if (CurrentView is { } view)
         {
@@ -392,15 +576,16 @@ public sealed partial class MainWindow : Window
 
         if (view.LoadError is null)
         {
-            view.LoadBookmarks(_state.FindRecent(view.FilePath)?.Bookmarks ?? []);
+            view.LoadBookmarks(_state.BookmarksFor(view.FilePath));
         }
         if (view.LoadError is { } error && view == CurrentView)
         {
-            ShowError(error);
+            view.ShowNotice(view.DisplayName, error, InfoBarSeverity.Error);
         }
         if (view == CurrentView)
         {
             UpdateToolbarForActive();
+            UpdateReadingPower();
         }
     }
 
@@ -440,6 +625,11 @@ public sealed partial class MainWindow : Window
 
     private async Task CloseTabWithPromptAsync(TabViewItem tab)
     {
+        if (tab.Tag is DocumentView openView && !await openView.Viewer.CommitTextAsync())
+        {
+            Tabs.SelectedItem = tab;
+            return;
+        }
         if (tab.Tag is DocumentView { IsDirty: true } dirtyView)
         {
             var choice = await PromptSaveChangesAsync(dirtyView.DisplayName);
@@ -455,7 +645,7 @@ public sealed partial class MainWindow : Window
                 }
                 catch (Exception ex)
                 {
-                    ShowError($"Save failed: {ex.Message}");
+                    ReportSaveFailure(dirtyView, ex);
                     return;
                 }
             }
@@ -469,7 +659,7 @@ public sealed partial class MainWindow : Window
         var dialog = new ContentDialog
         {
             Title = $"Save changes to {name}?",
-            Content = "The document has unsaved annotations.",
+            Content = "Closing without saving will discard your changes.",
             PrimaryButtonText = "Save",
             SecondaryButtonText = "Don't save",
             CloseButtonText = "Cancel",
@@ -489,10 +679,10 @@ public sealed partial class MainWindow : Window
         if (tab.Tag is DocumentView view)
         {
             CaptureState(view);
-            view.Viewer.LinkActivated -= Viewer_LinkActivated;
-            view.Viewer.NoteRequested -= Viewer_NoteRequested;
-            view.Viewer.FormAppearanceRequested -= Viewer_FormAppearanceRequested;
-            DetachTextTool(view.Viewer);
+            _closedTabs.RemoveAll(path => string.Equals(path, view.FilePath, StringComparison.OrdinalIgnoreCase));
+            _closedTabs.Add(view.FilePath);
+            if (_closedTabs.Count > 20) _closedTabs.RemoveAt(0);
+            UnbindView(view);
             view.Close();
             _pendingRestore.Remove(view);
         }
@@ -557,11 +747,15 @@ public sealed partial class MainWindow : Window
         // (and would show stale page/zoom from a document you aren't looking at).
         Toolbar.Visibility = showDocument ? Visibility.Visible : Visibility.Collapsed;
         ZoomPill.Visibility = showDocument ? Visibility.Visible : Visibility.Collapsed;
-        if (!hasTabs)
+        if (!hasTabs) Title = "Rune";
+        if (!showDocument)
         {
-            Title = "Rune";
+            HideFindBar();
             PopulateRecents();
+            MaybeShowSupportReminder();
         }
+        else RecentThumbs.ItemsSource = null;
+        UpdateReadingPower();
     }
 
     // ---------------------------------------------------------------- active viewer wiring
@@ -575,6 +769,7 @@ public sealed partial class MainWindow : Window
             _activeViewer.InkStrokeStarted -= Viewer_InkStrokeStarted;
         }
 
+        if (_activeViewer != CurrentView?.Viewer) HideFindBar();
         _activeViewer = CurrentView?.Viewer;
 
         if (_activeViewer is not null)
@@ -591,7 +786,7 @@ public sealed partial class MainWindow : Window
         }
 
         // Re-run any active search against the newly-focused document.
-        if (FindBar.Visibility == Visibility.Visible)
+        if (FindBar.Visibility == Visibility.Visible && !PaletteOpen)
         {
             RunSearch();
         }
@@ -623,11 +818,11 @@ public sealed partial class MainWindow : Window
                  {
                      SidebarButton, PageBox, FindButton, NightButton,
                      ZoomInButton, ZoomOutButton, ZoomLabelButton,
-                     FitWidthButton, FitPageButton, RotateLeftButton, RotateRightButton,
+                     FitWidthButton, FitPageButton, LayoutButton, RotateLeftButton, RotateRightButton,
                      // The annotation cluster. A tool button left out of this
                      // list stays permanently greyed out — nothing else enables it.
                      PenToolButton, HighlighterToolButton, NoteToolButton,
-                     TextToolButton, ImageToolButton, SignToolButton, EraserToolButton,
+                     TextToolButton, ImageToolButton, SignToolButton, EraserToolButton, EditOverflow,
                  })
         {
             control.IsEnabled = ready;
@@ -635,7 +830,7 @@ public sealed partial class MainWindow : Window
         foreach (var item in new MenuFlyoutItemBase[]
                  {
                      SaveMenuItem, SaveAsMenuItem, PrintMenuItem, ShareMenuItem,
-                     PropertiesMenuItem, PresentMenuItem, BookmarkMenuItem,
+                     PropertiesMenuItem, PresentMenuItem, BookmarkMenuItem, PageMenuItem,
                  })
         {
             item.IsEnabled = ready;
@@ -643,6 +838,7 @@ public sealed partial class MainWindow : Window
 
         if (viewer is null)
         {
+            SyncToolButtons(AnnotationTool.None);
             PageCountLabel.Text = "";
             FlattenMenuItem.IsEnabled = false;
             SignaturesMenuItem.IsEnabled = false;
@@ -684,6 +880,14 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        // A flyout is light-dismiss UI: its overlay normally consumes the
+        // next click. Tool panels pass input through to the tool cluster so
+        // a single re-click can disarm the viewer. Also close the old panel
+        // when changing tools (including switching with a keyboard shortcut).
+        if (_activeViewer.ActiveTool != tool)
+        {
+            HideToolOptions();
+        }
         _activeViewer.ActiveTool = tool;
         SyncToolButtons(tool);
         if (tool == AnnotationTool.None)
@@ -702,6 +906,7 @@ public sealed partial class MainWindow : Window
         ImageToolButton.IsChecked = tool == AnnotationTool.Image;
         SignToolButton.IsChecked = tool == AnnotationTool.Signature;
         EraserToolButton.IsChecked = tool == AnnotationTool.Eraser;
+        SyncOverflow(tool);
     }
 
     /// <summary>
@@ -728,7 +933,18 @@ public sealed partial class MainWindow : Window
     private void PenToolButton_Click(object sender, RoutedEventArgs e) => ToolButton_Click(AnnotationTool.Pen);
     private void HighlighterToolButton_Click(object sender, RoutedEventArgs e) => ToolButton_Click(AnnotationTool.Highlighter);
     private void NoteToolButton_Click(object sender, RoutedEventArgs e) => ToolButton_Click(AnnotationTool.Note);
-    private void SignToolButton_Click(object sender, RoutedEventArgs e) => ToolButton_Click(AnnotationTool.Signature);
+    private void SignToolButton_Click(object sender, RoutedEventArgs e)
+    {
+        // Browsing or dismissing the menu must never arm an empty placement tool.
+        if (_activeViewer is not { } viewer) return;
+        if (viewer.ActiveTool == AnnotationTool.Signature)
+        {
+            SetActiveTool(AnnotationTool.None);
+            return;
+        }
+        SyncToolButtons(viewer.ActiveTool);
+        ShowToolOptions(AnnotationTool.Signature);
+    }
 
     /// <summary>
     /// The picture button runs the picker rather than arming an empty tool:
@@ -793,6 +1009,26 @@ public sealed partial class MainWindow : Window
     private void ZoomOutButton_Click(object sender, RoutedEventArgs e) => _activeViewer?.ZoomOut();
     private void RotateButton_Click(object sender, RoutedEventArgs e) => _activeViewer?.RotateClockwise();
     private void RotateLeftButton_Click(object sender, RoutedEventArgs e) => _activeViewer?.RotateCounterClockwise();
+    private void Single_Click(object sender, RoutedEventArgs e) => SetReadingLayout(ReadingLayout.Single);
+
+    private void Continuous_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeViewer is { } viewer) viewer.SetReadingLayout(viewer.LayoutMode, !ContinuousItem.IsChecked);
+        UpdateFitToggles();
+    }
+
+    private void Facing_Click(object sender, RoutedEventArgs e)
+        => SetReadingLayout(CoverItem.IsChecked ? ReadingLayout.FacingWithCover : ReadingLayout.Facing);
+
+    private void Cover_Click(object sender, RoutedEventArgs e)
+        => SetReadingLayout(CoverItem.IsChecked ? ReadingLayout.FacingWithCover : ReadingLayout.Facing);
+
+    private void SetReadingLayout(ReadingLayout mode)
+    {
+        _activeViewer?.SetReadingLayout(mode);
+        UpdateFitToggles();
+    }
+
     private void FitWidthButton_Click(object sender, RoutedEventArgs e) => SetFitMode(FitMode.FitWidth);
     private void FitPageButton_Click(object sender, RoutedEventArgs e) => SetFitMode(FitMode.FitPage);
     private void SaveButton_Click(object sender, RoutedEventArgs e) => _ = SaveActiveAsync();
@@ -817,9 +1053,44 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- presentation
 
+    private readonly PresentationPower _presentationPower = new();
+    private PresentationView? _presentation;
+    private CommandPalette? _palette;
+    private bool Presenting => _presentation?.IsActive == true;
+    private bool PaletteOpen => _palette?.IsOpen == true;
+    private bool _closed;
+
+    private void UpdateReadingPower()
+    {
+        if (_closed) return;
+        bool reading = _state.Settings.KeepAwakeWhileReading && !_showHome &&
+            CurrentView is { IsDocumentLoaded: true, LoadError: null };
+        if ((Presenting || reading) && Visible &&
+            AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter
+                { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized })
+            _presentationPower.Start();
+        else
+            _presentationPower.Dispose();
+    }
+
+    private void FullScreen_Click(object sender, RoutedEventArgs e) => ToggleFullScreen();
+
+    private void ToggleFullScreen()
+    {
+        if (Presenting)
+        {
+            ExitPresentation();
+            return;
+        }
+        AppWindow.SetPresenter(_readingFullScreen
+            ? Microsoft.UI.Windowing.AppWindowPresenterKind.Default
+            : Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen);
+        _readingFullScreen = !_readingFullScreen;
+    }
+
     private void TogglePresentation()
     {
-        if (Presentation.IsActive)
+        if (Presenting)
         {
             ExitPresentation();
             return;
@@ -830,33 +1101,45 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        Presentation.ExitRequested -= Presentation_ExitRequested;
-        Presentation.ExitRequested += Presentation_ExitRequested;
-        Presentation.Show(viewer, _state.Settings.NightMode);
-        AppWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen);
+        // Instantiate the Win2D presentation surface only on first use.
+        if (_presentation is null)
+        {
+            _presentation = new PresentationView();
+            _presentation.ExitRequested += Presentation_ExitRequested;
+            PresentationHost.Children.Add(_presentation);
+        }
+        if (!_readingFullScreen)
+            AppWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen);
+        _presentation.Show(viewer, _state.Settings.NightMode);
+        UpdateReadingPower();
     }
 
     private void Presentation_ExitRequested(object? sender, EventArgs e) => ExitPresentation();
 
     private void ExitPresentation()
     {
-        if (!Presentation.IsActive)
+        if (_presentation is not { IsActive: true })
         {
             return;
         }
-        int page = Presentation.CurrentPage;
-        Presentation.Hide();
-        AppWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.Default);
+        int page = _presentation.CurrentPage;
+        _presentation.Hide();
+        UpdateReadingPower();
+        if (!_readingFullScreen)
+            AppWindow.SetPresenter(Microsoft.UI.Windowing.AppWindowPresenterKind.Default);
         // Land the reading view on the page the show ended on.
         _activeViewer?.GoToPage(page);
     }
 
+    private void AutoZoom_Click(object sender, RoutedEventArgs e) => SetFitMode(FitMode.Automatic);
+
     private void ZoomPreset_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is MenuFlyoutItem { Tag: string factor } &&
+        if (sender is ToggleMenuFlyoutItem { Tag: string factor } &&
             double.TryParse(factor, System.Globalization.CultureInfo.InvariantCulture, out double zoom))
         {
             _activeViewer?.SetZoom(zoom);
+            UpdateFitToggles();
         }
     }
 
@@ -874,10 +1157,23 @@ public sealed partial class MainWindow : Window
     {
         bool fitWidth = _activeViewer?.FitMode == FitMode.FitWidth;
         bool fitPage = _activeViewer?.FitMode == FitMode.FitPage;
+        FacingItem.IsChecked = _activeViewer?.LayoutMode is ReadingLayout.Facing or ReadingLayout.FacingWithCover;
+        SingleItem.IsChecked = !FacingItem.IsChecked;
+        ContinuousItem.IsChecked = _activeViewer?.Paged != true;
+        ToolTipService.SetToolTip(LayoutButton, FacingItem.IsChecked ? "Page layout (two pages)" : "Page layout (single page)");
+        CoverItem.IsEnabled = FacingItem.IsChecked;
+        CoverItem.IsChecked = _activeViewer?.LayoutMode == ReadingLayout.FacingWithCover;
         FitWidthButton.IsChecked = fitWidth;
         FitPageButton.IsChecked = fitPage;
-        FitWidthItem.IsChecked = fitWidth;   // ToggleMenuFlyoutItem.IsChecked is bool,
-        FitPageItem.IsChecked = fitPage;     // ToggleButton.IsChecked is bool? — assign separately
+        FitWidthItem.IsChecked = fitWidth;
+        FitPageItem.IsChecked = fitPage;
+        AutoZoomItem.IsChecked = _activeViewer?.FitMode == FitMode.Automatic;
+        foreach (var item in ZoomMenu.Items.OfType<ToggleMenuFlyoutItem>())
+        {
+            if (item.Tag is string factor &&
+                double.TryParse(factor, System.Globalization.CultureInfo.InvariantCulture, out double preset))
+                item.IsChecked = _activeViewer is { FitMode: FitMode.None } viewer && Math.Abs(viewer.Zoom - preset) < 0.0001;
+        }
     }
 
     private void PageBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -892,16 +1188,15 @@ public sealed partial class MainWindow : Window
     {
         // Opening a URL leaves the app — confirm the destination first, since
         // a PDF link's target isn't visible before clicking.
-        if (!Uri.TryCreate(uri, UriKind.Absolute, out var parsed) ||
-            (parsed.Scheme != "http" && parsed.Scheme != "https"))
+        if (WebLink.Parse(uri) is not { } parsed)
         {
             return;
         }
 
         var dialog = new ContentDialog
         {
-            Title = "Open link?",
-            Content = parsed.ToString(),
+            Title = $"Open {parsed.Authority}?",
+            Content = parsed.AbsoluteUri,
             PrimaryButtonText = "Open in browser",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,
@@ -909,7 +1204,15 @@ public sealed partial class MainWindow : Window
         };
         if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
         {
-            await Launcher.LaunchUriAsync(parsed);
+            try
+            {
+                if (await Launcher.LaunchUriAsync(parsed)) return;
+            }
+            catch (Exception)
+            {
+                // A missing handler or system policy can prevent browser launch.
+            }
+            ShowError("Windows could not open this link in a browser.");
         }
     }
 
@@ -1059,9 +1362,28 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task SaveActiveAsync()
+    private void ReportSaveFailure(DocumentView view, Exception error)
     {
-        if (CurrentView is not { IsDirty: true } view)
+        if (error is RecoveryException recovery)
+        {
+            view.ShowRecovery($"Couldn’t replace {view.DisplayName}", recovery.Message,
+                "Open recovery file", () => OpenOrActivate(recovery.RecoveryPath));
+        }
+        else view.ShowNotice($"Couldn’t save {view.DisplayName}", error.Message, InfoBarSeverity.Error);
+        if (CurrentView != view || _showHome)
+        {
+            _showHome = false;
+            Tabs.SelectedItem = Tabs.TabItems.OfType<TabViewItem>().FirstOrDefault(t => ReferenceEquals(t.Tag, view));
+            UpdateStartPageVisibility();
+        }
+    }
+
+    private Task SaveActiveAsync() => SaveViewAsync(CurrentView);
+
+    private async Task SaveViewAsync(DocumentView? view)
+    {
+        if (view is not null && !await view.Viewer.CommitTextAsync()) return;
+        if (view is not { IsDirty: true })
         {
             return;
         }
@@ -1072,9 +1394,12 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError($"Save failed: {ex.Message}");
+            ReportSaveFailure(view, ex);
         }
     }
+
+    private bool IsOpenDestination(string path) =>
+        WindowsById.Values.SelectMany(window => window.AllDocumentViews()).Any(v => StringComparer.OrdinalIgnoreCase.Equals(Path.GetFullPath(v.FilePath), Path.GetFullPath(path)));
 
     private async Task SaveAsActiveAsync()
     {
@@ -1083,6 +1408,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (!await view.Viewer.CommitTextAsync()) return;
         var picked = await FilePickerHost.PickSaveAsync(
             WinRT.Interop.WindowNative.GetWindowHandle(this),
             Path.GetFileNameWithoutExtension(view.FilePath),
@@ -1100,7 +1426,12 @@ public sealed partial class MainWindow : Window
 
         if (string.Equals(file.Path, view.FilePath, StringComparison.OrdinalIgnoreCase))
         {
-            await SaveActiveAsync(); // picked the same file: in-place save
+            await SaveViewAsync(view); // The active tab may have changed while picking.
+            return;
+        }
+        if (IsOpenDestination(file.Path))
+        {
+            view.ShowNotice(null, "Choose another destination. This PDF is already open in Rune.", InfoBarSeverity.Error);
             return;
         }
 
@@ -1115,7 +1446,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowError($"Save As failed: {ex.Message}");
+            view.ShowNotice("Save As failed", ex.Message, InfoBarSeverity.Error);
         }
     }
 
@@ -1147,7 +1478,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task ExtractPagesAsync(DocumentView view)
     {
-        if (view.SelectedPageCount == 0 || !view.IsDocumentLoaded)
+        if (view.SelectedPageCount == 0 || !view.IsDocumentLoaded || !await view.Viewer.CommitTextAsync())
         {
             return;
         }
@@ -1169,17 +1500,16 @@ public sealed partial class MainWindow : Window
 
         // Writing over the document being read from would pull the file out from
         // under the open handle mid-export.
-        if (string.Equals(file.Path, view.FilePath, StringComparison.OrdinalIgnoreCase))
+        if (IsOpenDestination(file.Path))
         {
-            ShowError("Pick a different file: extracting over the open document would overwrite it.");
+            ShowError("Choose another destination. This PDF is already open in Rune.");
             return;
         }
 
         int count = view.SelectedPageCount;
         if (await view.ExtractSelectedPagesAsync(file.Path))
         {
-            // Not ShowError: this succeeded, so it gets success semantics.
-            ShowNotice(
+            view.ShowNotice(null,
                 $"Extracted {count} page{(count == 1 ? "" : "s")} to {file.Name}.",
                 InfoBarSeverity.Success);
         }
@@ -1205,12 +1535,16 @@ public sealed partial class MainWindow : Window
 
     private void PrintButton_Click(object sender, RoutedEventArgs e) => _ = PrintAsync();
 
-    private async Task PrintAsync()
+    private Task PrintAsync() => PrintViewAsync(CurrentView);
+
+    private async Task PrintViewAsync(DocumentView? target)
     {
-        if (CurrentView is not { IsDocumentLoaded: true, LoadError: null } view || view.Viewer.Document is not { } document)
+        if (target is not { IsDocumentLoaded: true, LoadError: null } view || view.Viewer.Document is not { } document)
         {
             return;
         }
+        if (!await view.Viewer.CommitTextAsync()) return;
+        view.Viewer.KillFormFocus();
         if (!PrintService.IsSupported)
         {
             ShowError("Printing is not supported on this device.");
@@ -1220,11 +1554,12 @@ public sealed partial class MainWindow : Window
         try
         {
             _printService ??= new PrintService(WinRT.Interop.WindowNative.GetWindowHandle(this));
-            await _printService.ShowAsync(document, $"{view.DisplayName} — Rune", view.Viewer.WorkQueue);
+            await _printService.ShowAsync(document, $"{view.DisplayName} — Rune", view.Viewer.WorkQueue,
+                message => view.ShowRecovery($"Printing {view.DisplayName}", message, "Retry printing", () => _ = PrintViewAsync(view)));
         }
         catch (Exception ex)
         {
-            ShowError($"Printing failed: {ex.Message}");
+            view.ShowNotice("Printing failed", ex.Message, InfoBarSeverity.Error);
         }
     }
 
@@ -1246,6 +1581,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (!await view.Viewer.CommitTextAsync()) return;
         // A field being typed into holds its value in the widget until focus
         // leaves it, so without this the copy goes out a keystroke behind —
         // the same reason SaveAs kills focus before serializing.
@@ -1263,7 +1599,7 @@ public sealed partial class MainWindow : Window
         catch (Exception ex)
         {
             ErrorLog.Default.Write(nameof(MainWindow), ex);
-            ShowError($"Sharing failed: {ex.Message}");
+            view.ShowNotice("Sharing failed", ex.Message, InfoBarSeverity.Error);
         }
     }
 
@@ -1398,73 +1734,130 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void ReportProblemMenuItem_Click(object sender, RoutedEventArgs e) => _ = ShowReportProblemAsync();
-
-    /// <summary>
-    /// Rune has no telemetry and makes no network requests, by design. That
-    /// means a crash reaches nobody unless the user carries it out by hand, and
-    /// until now nothing in the app said where the log even was. This shows the
-    /// details a useful report needs and opens the two places to get them.
-    /// </summary>
-    private async Task ShowReportProblemAsync()
+    private static Expander SettingsSection(string title, StackPanel body) => new()
     {
-        string logPath = ErrorLog.Default.Path_;
-        bool haveLog = File.Exists(logPath);
+        Header = title,
+        Content = body,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+    };
 
-        var panel = new StackPanel { Spacing = 12, MinWidth = 420 };
-        panel.Children.Add(new TextBlock
+    private static Expander BuildHelpSection()
+    {
+        string summary = $"Rune {CurrentVersion} ({(IsPackaged ? "Store" : "portable")})\n" +
+            $"Windows {Environment.OSVersion.Version} · {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}";
+        var help = new StackPanel { Spacing = 8 };
+        help.Children.Add(new TextBlock
         {
+            Text = "Reports and feedback open a public GitHub issue. Review what you share. Rune sends no documents or logs.",
             TextWrapping = TextWrapping.Wrap,
-            Text = "Rune collects nothing and sends nothing anywhere, so bug reports only "
-                 + "arrive if you send them. Open an issue on GitHub and paste in the details below.",
         });
-
-        // Selectable, because the point is to paste this into an issue.
-        var details = new StackPanel { Spacing = 4 };
-        foreach (var (label, value) in new (string, string)[]
+        help.Children.Add(new TextBlock { Text = summary, IsTextSelectionEnabled = true, TextWrapping = TextWrapping.Wrap });
+        var copy = new Button { Content = "Copy system details" };
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        copy.Click += (_, _) =>
         {
-            ("Rune", $"{CurrentVersion} ({(IsPackaged ? "Store" : "portable")})"),
-            ("Windows", Environment.OSVersion.Version.ToString()),
-            ("Architecture", System.Runtime.InteropServices.RuntimeInformation.OSArchitecture.ToString()),
+            try
+            {
+                var data = new DataPackage();
+                data.SetText(summary);
+                Clipboard.SetContent(data);
+                status.Text = "System details copied.";
+            }
+            catch { status.Text = "Clipboard unavailable. Select the details above to copy them."; }
+        };
+        help.Children.Add(copy);
+        help.Children.Add(status);
+        const string issues = "https://github.com/DanialJaved/rune/issues/new";
+        help.Children.Add(new HyperlinkButton { Content = "Report a problem", NavigateUri = new Uri(issues) });
+        help.Children.Add(new HyperlinkButton { Content = "Feedback / Request a feature",
+            NavigateUri = new Uri(issues + "?body=" + Uri.EscapeDataString(
+                "What would you like to share or see added to Rune?\n\nHow would that help you read or edit PDFs?\n")) });
+        if (File.Exists(ErrorLog.Default.Path_))
+        {
+            var log = new Button { Content = "Show local log folder" };
+            log.Click += async (_, _) =>
+            {
+                try { await Launcher.LaunchFolderPathAsync(Path.GetDirectoryName(ErrorLog.Default.Path_)!); }
+                catch { status.Text = "Couldn’t open the log folder."; }
+            };
+            help.Children.Add(log);
+            help.Children.Add(new TextBlock { Text = "Logs may contain file names and paths. Remove them before sharing.", TextWrapping = TextWrapping.Wrap });
+        }
+        return SettingsSection("Help and feedback", help);
+    }
+
+    private static readonly Uri SupportUri = new("https://ko-fi.com/danialjaved");
+    private bool _startupComplete;
+
+    private void MaybeShowSupportReminder()
+    {
+        if (!_startupComplete || _closed || Presenting || StartPage.Visibility != Visibility.Visible ||
+            !_state.Settings.TryShowSupportReminder(DateTime.UtcNow)) return;
+        _store.Save(_state);
+        SupportReminder.IsOpen = true;
+    }
+
+    private void DisableReminders_Click(object sender, RoutedEventArgs e)
+    {
+        _state.Settings.WeeklySupportReminder = false;
+        SupportReminder.IsOpen = false;
+        _store.Save(_state);
+    }
+
+    private static Expander BuildSupportSection(CheckBox reminders)
+    {
+        var support = new StackPanel { Spacing = 6 };
+        support.Children.Add(new TextBlock
+        {
+            Text = "Rune is free and open source. If you enjoy using it, you can support development, leave a review or share it with others.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        // Ko-fi handles payment methods outside the reader.
+        foreach (var (label, url) in new[]
+        {
+            ("Support Rune on Ko-fi", SupportUri.AbsoluteUri),
+            ("Review on Microsoft Store", "https://apps.microsoft.com/detail/9NH37840QDM6"),
+            ("Star on GitHub", "https://github.com/DanialJaved/rune"),
+        })
+            support.Children.Add(new HyperlinkButton { Content = label, NavigateUri = new Uri(url) });
+        support.Children.Add(reminders);
+        return SettingsSection("Support Rune", support);
+    }
+
+    private static Expander BuildAboutSection()
+    {
+        var about = new StackPanel { Spacing = 6 };
+        var build = System.Reflection.Assembly.GetExecutingAssembly().GetName().Version;
+        about.Children.Add(new TextBlock
+        {
+            Text = $"Rune {CurrentVersion} · {(IsPackaged ? "Microsoft Store" : "Portable")}\nBuild {build} · GNU GPL v3",
+            TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+        });
+        about.Children.Add(new TextBlock
+        {
+            Text = "Your PDFs stay on your device. Rune stores reading preferences, recent files and bookmarks locally.",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        var links = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 4) };
+        foreach (var (label, file) in new[]
+        {
+            ("License", "LICENSE"),
+            ("Third-party notices", "THIRD-PARTY-NOTICES.md"),
+            ("Privacy policy", "PRIVACY.md"),
         })
         {
-            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            row.Children.Add(new TextBlock { Text = label, Opacity = 0.6, MinWidth = 110 });
-            row.Children.Add(new TextBlock { Text = value, IsTextSelectionEnabled = true });
-            details.Children.Add(row);
+            if (links.Inlines.Count != 0)
+                links.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = "     " });
+            var link = new Microsoft.UI.Xaml.Documents.Hyperlink
+            {
+                NavigateUri = new Uri($"https://github.com/DanialJaved/rune/blob/main/{file}"),
+            };
+            link.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = label });
+            links.Inlines.Add(link);
         }
-        panel.Children.Add(details);
-
-        panel.Children.Add(new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.7,
-            Text = haveLog
-                ? $"Errors are logged to {logPath}. Attach it if the problem was a crash."
-                : $"Nothing has been logged yet. If Rune misbehaves, errors appear in {logPath}.",
-        });
-
-        var dialog = new ContentDialog
-        {
-            Title = "Report a problem",
-            Content = panel,
-            PrimaryButtonText = "Open issue tracker",
-            SecondaryButtonText = haveLog ? "Show the log" : null,
-            CloseButtonText = "Close",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-
-        var result = await ShowDialogAsync(dialog);
-        if (result == ContentDialogResult.Primary)
-        {
-            await Launcher.LaunchUriAsync(new Uri("https://github.com/DanialJaved/rune/issues/new"));
-        }
-        else if (result == ContentDialogResult.Secondary && haveLog)
-        {
-            // Select the file in Explorer rather than opening it: the log is
-            // plain text, but what the user needs is to find and attach it.
-            await Launcher.LaunchFolderPathAsync(Path.GetDirectoryName(logPath));
-        }
+        about.Children.Add(links);
+        return SettingsSection("About Rune", about);
     }
 
     private async void SettingsButton_Click(object sender, RoutedEventArgs e)
@@ -1475,29 +1868,66 @@ public sealed partial class MainWindow : Window
             SelectedItem = _state.Settings.Theme,
             MinWidth = 160,
         };
-        var restoreCheck = new CheckBox { Content = "Reopen last session at startup", IsChecked = _state.Settings.RestoreSession };
+        var restoreCheck = new CheckBox { Content = "Reopen last session when started without a file", IsChecked = _state.Settings.RestoreSession };
+        var externalTabsCheck = new CheckBox { Content = "Open files from Explorer as tabs in Rune", IsChecked = _state.Settings.OpenExternalFilesInTabs };
         var sidebarCheck = new CheckBox { Content = "Show the sidebar when a document opens", IsChecked = _state.Settings.SidebarOpenByDefault };
         var thumbsCheck = new CheckBox { Content = "Show recent documents as thumbnails on the start page", IsChecked = _state.Settings.ShowRecentThumbnails };
         var vimCheck = new CheckBox { Content = "Keyboard navigation (j/k scroll, gg/G first/last page, n next hit)", IsChecked = _state.Settings.VimKeys };
+        var middlePanCheck = new CheckBox { Content = "Hold middle mouse button to drag the page", IsChecked = _state.Settings.MiddleMouseDragScroll };
 
-        var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(new TextBlock { Text = "Theme", Opacity = 0.7 });
+        var awakeCheck = new CheckBox { Content = "Keep the screen awake while reading", IsChecked = _state.Settings.KeepAwakeWhileReading };
+        themeBox.Header = "Theme";
+        var reading = new ComboBox
+        {
+            Header = "Default reading tool",
+            ItemsSource = new[] { "Hand", "Select text" },
+            SelectedIndex = _state.Settings.UseHandToolByDefault ? 0 : 1,
+            MinWidth = 160,
+        };
+        var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(themeBox);
         panel.Children.Add(restoreCheck);
-        panel.Children.Add(sidebarCheck);
+        panel.Children.Add(externalTabsCheck);
         panel.Children.Add(thumbsCheck);
-        panel.Children.Add(vimCheck);
-        panel.Children.Add(new TextBlock
+        var readingPanel = new StackPanel { Spacing = 6 };
+        readingPanel.Children.Add(reading);
+        readingPanel.Children.Add(new TextBlock
         {
-            Text = $"Rune {CurrentVersion}",
-            Opacity = 0.5,
-            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            Text = "Applies to new and reopened tabs. Right-click a page to switch tools in that tab.",
+            TextWrapping = TextWrapping.Wrap,
         });
+        readingPanel.Children.Add(sidebarCheck);
+        readingPanel.Children.Add(awakeCheck);
+        readingPanel.Children.Add(vimCheck);
+        readingPanel.Children.Add(middlePanCheck);
+        // Keep every section discoverable on short screens. Collapsing a
+        // section retains its controls, including any unsaved preferences.
+        var reminders = new CheckBox
+        {
+            Content = "Show a weekly Ko-fi reminder on the start page",
+            IsChecked = _state.Settings.WeeklySupportReminder
+        };
+        var sections = new[] { SettingsSection("Reading", readingPanel), BuildHelpSection(), BuildSupportSection(reminders), BuildAboutSection() };
+        foreach (var section in sections)
+        {
+            section.Expanding += (_, _) =>
+            {
+                foreach (var other in sections)
+                    if (!ReferenceEquals(section, other)) other.IsExpanded = false;
+                section.DispatcherQueue.TryEnqueue(() => section.StartBringIntoView());
+            };
+            panel.Children.Add(section);
+        }
 
         var dialog = new ContentDialog
         {
             Title = "Settings",
-            Content = panel,
+            Content = new ScrollViewer
+            {
+                Content = panel,
+                MaxHeight = Math.Max(180, Content.XamlRoot.Size.Height - 220),
+                HorizontalScrollMode = ScrollMode.Disabled,
+            },
             PrimaryButtonText = "Save",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
@@ -1505,14 +1935,28 @@ public sealed partial class MainWindow : Window
 
         if (await ShowDialogAsync(dialog) == ContentDialogResult.Primary)
         {
+            if (!_state.Settings.WeeklySupportReminder && reminders.IsChecked == true)
+                _state.Settings.SupportIntervalStartUtc = DateTime.UtcNow;
+            _state.Settings.WeeklySupportReminder = reminders.IsChecked == true;
+            if (!_state.Settings.WeeklySupportReminder) SupportReminder.IsOpen = false;
+            _state.Settings.UseHandToolByDefault = reading.SelectedIndex == 0;
             _state.Settings.Theme = themeBox.SelectedItem as string ?? "System";
             _state.Settings.RestoreSession = restoreCheck.IsChecked == true;
+            _state.Settings.OpenExternalFilesInTabs = externalTabsCheck.IsChecked == true;
             _state.Settings.SidebarOpenByDefault = sidebarCheck.IsChecked == true;
+            _state.Settings.KeepAwakeWhileReading = awakeCheck.IsChecked == true;
+            UpdateReadingPower();
             _state.Settings.ShowRecentThumbnails = thumbsCheck.IsChecked == true;
             _state.Settings.VimKeys = vimCheck.IsChecked == true;
+            _state.Settings.MiddleMouseDragScroll = middlePanCheck.IsChecked == true;
+            foreach (var view in WindowsById.Values.SelectMany(window => window.AllDocumentViews()))
+            {
+                view.Viewer.MiddleMouseDragScroll = _state.Settings.MiddleMouseDragScroll;
+            }
             ApplyTheme(_state.Settings.Theme);
             _store.Save(_state);
-            PopulateRecents(); // reflect the thumbnails toggle immediately
+            if (!_state.Settings.ShowRecentThumbnails) _thumbnails.ForgetAll();
+            if (_showHome || Tabs.TabItems.Count == 0) PopulateRecents();
         }
     }
 
@@ -1629,47 +2073,82 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- command palette
 
+    private void CommandsTab_Click(object sender, RoutedEventArgs e) => ShowPalette();
+    private void DocumentTab_Click(object sender, RoutedEventArgs e) => ShowFindBar();
+
     private void ShowPalette()
     {
+        bool alreadyOpen = FindBar.Visibility == Visibility.Visible;
+        ResetDocumentSearch();
+        FindBar.Visibility = Visibility.Visible;
+        CommandsTab.IsChecked = true;
+        DocumentTab.IsChecked = false;
+        DocumentTab.IsEnabled = !_showHome && CurrentView?.IsDocumentLoaded == true;
+        DocumentActions.Visibility = Visibility.Collapsed;
+        FindBox.PlaceholderText = "Search commands or enter a page number";
+
         var commands = new List<PaletteCommand>
         {
             new("Open file…", "Ctrl+O", () => OpenButton_Click(this, null!)),
+            new("Open in new tab…", "Ctrl+T", () => OpenButton_Click(this, null!)),
+            new("Reopen closed tab", "Ctrl+Shift+T", ReopenClosedTab),
+            new("Toggle full screen", "F11", ToggleFullScreen),
             new("Keyboard shortcuts", "F1", () => _ = ShowShortcutsAsync()),
             new("Settings", "", () => SettingsButton_Click(this, null!)),
         };
 
-        if (_activeViewer is { } viewer && CurrentView is { IsDocumentLoaded: true, LoadError: null })
+        if (!_showHome && _activeViewer is { } viewer && CurrentView is { IsDocumentLoaded: true, LoadError: null } readingView)
         {
             commands.AddRange(
             [
                 new("Find in document", "Ctrl+F", ShowFindBar),
+                new("Underline selection", "Ctrl+U", () => viewer.MarkupSelection(MarkupKind.Underline)),
+                new("Strike out selection", "Ctrl+Shift+X", () => viewer.MarkupSelection(MarkupKind.Strikeout)),
                 new("Highlight selection", "Ctrl+H", () => viewer.MarkupSelection(MarkupKind.Highlight)),
                 new("Draw (toggle pen)", "Ctrl+E", TogglePenTool),
-                new("Highlighter tool", "", () => SetActiveTool(AnnotationTool.Highlighter)),
-                new("Type on the page", "Ctrl+T", () => SetActiveTool(AnnotationTool.Text)),
+                new("Hand tool", "Alt+H", () => viewer.SetReadingTool(true)),
+                new("Select text tool", "Alt+V", () => viewer.SetReadingTool(false)),
+                new("Toggle sticky note", "Ctrl+6", () => ToolButton_Click(AnnotationTool.Note)),
+                new("Toggle highlighter", "Ctrl+Shift+H", () => ToolButton_Click(AnnotationTool.Highlighter)),
+                new("Type on the page", "", () => SetActiveTool(AnnotationTool.Text)),
+                new("Go to page", "Ctrl+G", FocusPageNumber),
+                new("Next tab", "Ctrl+Tab", () => CycleTab(false)),
+                new("Previous tab", "Ctrl+Shift+Tab", () => CycleTab(true)),
                 new("Place a picture…", "", () => _ = PickAndArmImageAsync()),
+                new("Place a signature…", "", () => ShowToolOptions(AnnotationTool.Signature)),
                 new("Eraser tool", "", () => SetActiveTool(AnnotationTool.Eraser)),
                 new("Save", "Ctrl+S", () => _ = SaveActiveAsync()),
                 new("Save As…", "Ctrl+Shift+S", () => _ = SaveAsActiveAsync()),
+                new("Insert blank page after current page", "", () => _ = readingView.InsertBlankPageAsync(viewer.CurrentPage + 1)),
                 new("Extract selected pages to a new file…", "", () => _ = ExtractSelectedPagesFromPaletteAsync()),
                 new("Print", "Ctrl+P", () => _ = PrintAsync()),
                 new("Share…", "", () => _ = ShareAsync()),
                 new("Document properties", "Ctrl+D", () => _ = ShowPropertiesAsync()),
                 new("Toggle night mode", "Ctrl+I", ToggleNightMode),
                 new("Toggle sidebar", "F9", () => SidebarButton_Click(this, null!)),
-                new("Presentation mode", "F5", TogglePresentation),
+                new("Presentation mode", "Ctrl+L", TogglePresentation),
                 new("Bookmark this page", "Ctrl+B", ToggleBookmark),
                 new("Undo", "Ctrl+Z", () => _ = CurrentView?.UndoAsync()),
                 new("Redo", "Ctrl+Y", () => _ = CurrentView?.RedoAsync()),
-                new("Next page", "", () => viewer.GoToPage(viewer.CurrentPage + 1)),
-                new("Previous page", "", () => viewer.GoToPage(viewer.CurrentPage - 1)),
+                new("Next page", "", () => viewer.StepPage(+1)),
+                new("Previous page", "", () => viewer.StepPage(-1)),
                 new("First page", "gg", () => viewer.GoToPage(0, recordHistory: true)),
                 new("Last page", "G", () => viewer.GoToPage(viewer.PageCount - 1, recordHistory: true)),
                 new("Zoom in", "Ctrl++", viewer.ZoomIn),
                 new("Zoom out", "Ctrl+-", viewer.ZoomOut),
                 new("Actual size", "Ctrl+1", () => viewer.SetZoom(1.0)),
+                new("Automatic zoom", "", () => SetFitMode(FitMode.Automatic)),
                 new("Fit width", "Ctrl+2", () => SetFitMode(FitMode.FitWidth)),
                 new("Fit page", "Ctrl+0", () => SetFitMode(FitMode.FitPage)),
+                new("Single page", "", () => SetReadingLayout(ReadingLayout.Single)),
+                new("Two pages", "", () => SetReadingLayout(ReadingLayout.Facing)),
+                new("Toggle continuous scrolling", "", () =>
+                {
+                    viewer.SetReadingLayout(viewer.LayoutMode, !viewer.Paged);
+                    UpdateFitToggles();
+                }),
+                new("Two pages with separate cover", "", () => SetReadingLayout(ReadingLayout.FacingWithCover)),
+                new("Rotate counterclockwise", "Ctrl+Shift+R", viewer.RotateCounterClockwise),
                 new("Rotate clockwise", "Ctrl+R", viewer.RotateClockwise),
                 new("Close tab", "Ctrl+W", CloseCurrentTab),
             ]);
@@ -1681,10 +2160,20 @@ public sealed partial class MainWindow : Window
             commands.Add(new PaletteCommand($"Open recent: {recent.DisplayName}", "", () => OpenOrActivate(path)));
         }
 
-        Palette.Show(commands, pageNumber =>
+        if (_palette is null)
+        {
+            _palette = new CommandPalette();
+            _palette.Dismiss += HideFindBar;
+            PaletteHost.Children.Add(_palette);
+        }
+        _palette.Show(commands, pageNumber =>
             _activeViewer is { PageCount: > 0 } v && pageNumber >= 1 && pageNumber <= v.PageCount
                 ? new PaletteCommand($"Go to page {pageNumber}", "", () => v.GoToPage(pageNumber - 1, recordHistory: true))
                 : null);
+        if (!alreadyOpen) FindBox.Text = "";
+        _palette.Filter(FindBox.Text);
+        FindBox.Focus(FocusState.Programmatic);
+        FindBox.SelectAll();
     }
 
     // ---------------------------------------------------------------- drag & drop
@@ -1716,7 +2205,7 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- recents
 
-    private readonly ThumbnailCache _thumbnails = new();
+    private readonly ThumbnailCache _thumbnails = new(StateDirOverride);
 
     /// <summary>How many cards the homepage grid shows (page-1 thumbnails are cached to disk).</summary>
     private const int MaxRecentCards = 18;
@@ -1772,7 +2261,7 @@ public sealed partial class MainWindow : Window
         card.Thumbnail = bitmap;
     }
 
-    private void RecentThumbs_ItemClick(object sender, ItemClickEventArgs e)
+    private async void RecentThumbs_ItemClick(object sender, ItemClickEventArgs e)
     {
         if (e.ClickedItem is RecentCard card)
         {
@@ -1782,9 +2271,29 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                ShowError($"File not found: {card.Path}");
-                _state.Recents.RemoveAll(r => r.Path == card.Path);
-                PopulateRecents();
+                var choice = await ShowDialogAsync(new ContentDialog
+                {
+                    Title = "Can’t find this PDF",
+                    Content = $"Select the same document in its new location to keep your bookmarks and reading position.\n\n{card.Path}",
+                    PrimaryButtonText = "Locate file…",
+                    CloseButtonText = "Keep entry",
+                });
+                if (choice != ContentDialogResult.Primary) return;
+                var picked = await FilePickerHost.PickOpenAsync(WinRT.Interop.WindowNative.GetWindowHandle(this), ".pdf");
+                if (picked.Failed) WindowNotice.Show(null, FilePickerHost.FailureMessage, InfoBarSeverity.Error);
+                if (picked.File is not { } file) return;
+                if (!StringComparer.OrdinalIgnoreCase.Equals(file.Path, card.Path))
+                {
+                    if (!_state.RelocateRecent(card.Path, file.Path))
+                    {
+                        WindowNotice.Show(null, "That PDF already has reading history. Both entries have been kept.", InfoBarSeverity.Warning);
+                        return;
+                    }
+                    _thumbnails.Forget(card.Path);
+                    _store.Save(_state);
+                    PopulateRecents();
+                }
+                OpenOrActivate(file.Path);
             }
         }
     }
@@ -1804,7 +2313,7 @@ public sealed partial class MainWindow : Window
         }
         e.Handled = true;
 
-        var forget = new MenuFlyoutItem { Text = "Remove from recents" };
+        var forget = new MenuFlyoutItem { Text = "Remove from recents", Icon = new SymbolIcon(Symbol.Remove) };
         // Bookmarks hang off the recent entry, so forgetting the file forgets
         // them. Say so rather than discovering it later.
         int bookmarks = _state.FindRecent(card.Path)?.Bookmarks.Count ?? 0;
@@ -1817,15 +2326,31 @@ public sealed partial class MainWindow : Window
         forget.Click += (_, _) =>
         {
             _state.ForgetRecent(card.Path);
+            _closedTabs.RemoveAll(path => string.Equals(path, card.Path, StringComparison.OrdinalIgnoreCase));
             _thumbnails.Forget(card.Path);
             _store.Save(_state);
             PopulateRecents();
         };
 
-        var forgetAll = new MenuFlyoutItem { Text = "Clear all recent documents" };
-        forgetAll.Click += (_, _) =>
+        var forgetAll = new MenuFlyoutItem { Text = "Clear all recent documents", Icon = new SymbolIcon(Symbol.Clear) };
+        forgetAll.Click += async (_, _) =>
         {
-            _state.ForgetAllRecents();
+            int count = _state.Recents.Sum(r => r.Bookmarks.Count) + _state.SavedBookmarks.Values.Sum(list => list.Count);
+            var choice = await ShowDialogAsync(new ContentDialog
+            {
+                Title = "Clear recent documents?",
+                Content = $"Remove {_state.Recents.Count} recent entries and their thumbnails. Your PDFs stay on disk." +
+                    (count > 0 ? $"\n\nRune has {count} saved bookmarks. Keeping them also retains the paths of bookmarked files." : ""),
+                PrimaryButtonText = count > 0 ? "Keep bookmarks" : "Clear history",
+                SecondaryButtonText = count > 0 ? "Also delete bookmarks" : null,
+                CloseButtonText = "Cancel",
+                DefaultButton = ContentDialogButton.Close,
+            });
+            if (choice == ContentDialogResult.None) return;
+            _state.ForgetAllRecents(keepBookmarks: choice == ContentDialogResult.Primary);
+            if (choice == ContentDialogResult.Secondary)
+                foreach (var open in AllDocumentViews()) open.ClearBookmarks();
+            _closedTabs.Clear();
             _thumbnails.ForgetAll();
             _store.Save(_state);
             PopulateRecents();
@@ -1841,9 +2366,53 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- accelerators
 
+    private async void CycleTab(bool previous)
+    {
+        if (_activeViewer is { } viewer) await viewer.CommitTextAsync();
+        int next = ReadingShortcuts.AdjacentTab(Tabs.SelectedIndex, Tabs.TabItems.Count, previous);
+        if (next < 0) return;
+        _showHome = false;
+        Tabs.SelectedIndex = next;
+        UpdateStartPageVisibility();
+    }
+
+    private void ReopenClosedTab()
+    {
+        while (_closedTabs.Count > 0)
+        {
+            string path = _closedTabs[^1];
+            _closedTabs.RemoveAt(_closedTabs.Count - 1);
+            if (AllDocumentViews().Any(v => string.Equals(v.FilePath, path, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            if (File.Exists(path)) OpenOrActivate(path);
+            else ShowError("The closed document is no longer available.");
+            return;
+        }
+    }
+
+    private void PageMenuItem_Click(object sender, RoutedEventArgs e) => FocusPageNumber();
+
+    private void FocusPageNumber()
+    {
+        if (!PageBox.IsEnabled) return;
+        PageBox.Focus(FocusState.Keyboard);
+        if (FocusManager.GetFocusedElement(Content.XamlRoot) is TextBox editor)
+            editor.SelectAll();
+    }
+
+    private void PageBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key is VirtualKey.Enter or VirtualKey.Escape)
+        {
+            e.Handled = true;
+            _activeViewer?.Focus(FocusState.Programmatic);
+        }
+    }
+
     private void RegisterAccelerators()
     {
         AddAccelerator(VirtualKey.Add, VirtualKeyModifiers.Control, () => _activeViewer?.ZoomIn());
+        AddAccelerator((VirtualKey)0xBB, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => _activeViewer?.ZoomIn());
         AddAccelerator((VirtualKey)0xBB, VirtualKeyModifiers.Control, () => _activeViewer?.ZoomIn());
         AddAccelerator(VirtualKey.Subtract, VirtualKeyModifiers.Control, () => _activeViewer?.ZoomOut());
         AddAccelerator((VirtualKey)0xBD, VirtualKeyModifiers.Control, () => _activeViewer?.ZoomOut());
@@ -1852,15 +2421,32 @@ public sealed partial class MainWindow : Window
         AddAccelerator(VirtualKey.Number2, VirtualKeyModifiers.Control, () => SetFitMode(FitMode.FitWidth));
         AddAccelerator(VirtualKey.Left, VirtualKeyModifiers.Menu, () => _activeViewer?.GoBack());
         AddAccelerator(VirtualKey.Right, VirtualKeyModifiers.Menu, () => _activeViewer?.GoForward());
-        AddAccelerator(VirtualKey.W, VirtualKeyModifiers.Control, CloseCurrentTab);
+        AddAccelerator(VirtualKey.W, VirtualKeyModifiers.Control, CloseCurrentTab, requiresDocument: false);
+        AddAccelerator(VirtualKey.F4, VirtualKeyModifiers.Control, CloseCurrentTab, requiresDocument: false);
+        AddAccelerator(VirtualKey.G, VirtualKeyModifiers.Control, FocusPageNumber);
+        AddAccelerator(VirtualKey.N, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, FocusPageNumber);
+        AddAccelerator(VirtualKey.A, VirtualKeyModifiers.Control,
+            () => _ = _activeViewer?.SelectCurrentPageTextAsync(), skipWhenTextInputFocused: true);
         AddAccelerator(VirtualKey.F, VirtualKeyModifiers.Control, ShowFindBar);
+        AddAccelerator(VirtualKey.F10, VirtualKeyModifiers.Shift, () => _activeViewer?.ShowReadingMenu(), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.Application, VirtualKeyModifiers.None, () => _activeViewer?.ShowReadingMenu(), skipWhenTextInputFocused: true);
         AddAccelerator(VirtualKey.F3, VirtualKeyModifiers.None, () => StepHit(+1));
         AddAccelerator(VirtualKey.F3, VirtualKeyModifiers.Shift, () => StepHit(-1));
         AddAccelerator(VirtualKey.P, VirtualKeyModifiers.Control, () => _ = PrintAsync());
         AddAccelerator(VirtualKey.D, VirtualKeyModifiers.Control, () => _ = ShowPropertiesAsync());
-        AddAccelerator(VirtualKey.H, VirtualKeyModifiers.Control, () => _activeViewer?.MarkupSelection(MarkupKind.Highlight));
-        AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control,
-            () => TextToolButton_Click(this, null!), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.H, VirtualKeyModifiers.Menu,
+            () => _activeViewer?.SetReadingTool(true), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.V, VirtualKeyModifiers.Menu,
+            () => _activeViewer?.SetReadingTool(false), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.X, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
+            () => _activeViewer?.MarkupSelection(MarkupKind.Strikeout), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.H, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
+            () => ToolButton_Click(AnnotationTool.Highlighter), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.Number6, VirtualKeyModifiers.Control,
+            () => ToolButton_Click(AnnotationTool.Note), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.H, VirtualKeyModifiers.Control, () => _activeViewer?.MarkupSelection(MarkupKind.Highlight), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control, () => OpenButton_Click(this, null!), requiresDocument: false);
+        AddAccelerator(VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, ReopenClosedTab, requiresDocument: false);
         AddAccelerator(VirtualKey.S, VirtualKeyModifiers.Control, () => _ = SaveActiveAsync());
         AddAccelerator(VirtualKey.S, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => _ = SaveAsActiveAsync());
 
@@ -1868,8 +2454,8 @@ public sealed partial class MainWindow : Window
         AddAccelerator(VirtualKey.F9, VirtualKeyModifiers.None, () => SidebarButton_Click(this, null!));
         AddAccelerator(VirtualKey.R, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
             () => _activeViewer?.RotateCounterClockwise());
-        AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control, () => _ = CurrentView?.UndoAsync());
-        AddAccelerator(VirtualKey.Y, VirtualKeyModifiers.Control, () => _ = CurrentView?.RedoAsync());
+        AddAccelerator(VirtualKey.Z, VirtualKeyModifiers.Control, () => _ = CurrentView?.UndoAsync(), skipWhenTextInputFocused: true);
+        AddAccelerator(VirtualKey.Y, VirtualKeyModifiers.Control, () => _ = CurrentView?.RedoAsync(), skipWhenTextInputFocused: true);
 
         AddTextFormattingAccelerators();
 
@@ -1880,21 +2466,33 @@ public sealed partial class MainWindow : Window
         // Ctrl+? — GNOME's other shortcuts-window binding (Shift+/ = ? on US layouts).
         AddAccelerator((VirtualKey)0xBF, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift,
             () => _ = ShowShortcutsAsync(), requiresDocument: false);
-        AddAccelerator(VirtualKey.F5, VirtualKeyModifiers.None, TogglePresentation);
+        AddAccelerator(VirtualKey.F11, VirtualKeyModifiers.None, ToggleFullScreen, requiresDocument: false);
         // Escape peels off one layer at a time, outermost first.
         AddAccelerator(VirtualKey.Escape, VirtualKeyModifiers.None, () =>
         {
-            if (Presentation.IsActive)
+            if (Presenting)
             {
                 ExitPresentation();
             }
-            else if (Palette.IsOpen)
+            else if (_palette is { IsOpen: true })
             {
-                Palette.Hide();
+                HideFindBar();
+            }
+            else if (EditMenu.IsOpen)
+            {
+                EditMenu.Hide();
             }
             else if (IsToolOptionsOpen)
             {
                 HideToolOptions(); // close the panel but keep the tool armed
+            }
+            else if (_activeViewer?.IsEditingText == true)
+            {
+                _ = _activeViewer.CommitTextAsync();
+            }
+            else if (_activeViewer?.IsFormFieldFocused == true)
+            {
+                _activeViewer.KillFormFocus();
             }
             else if (FindBar.Visibility == Visibility.Visible)
             {
@@ -1912,6 +2510,10 @@ public sealed partial class MainWindow : Window
             {
                 _activeViewer?.ClearPendingStamp();
                 SetActiveTool(AnnotationTool.None); // finally, put the tool away
+            }
+            else if (_readingFullScreen)
+            {
+                ToggleFullScreen();
             }
         }, requiresDocument: false);
 
@@ -1955,35 +2557,34 @@ public sealed partial class MainWindow : Window
         bool requiresDocument = true, bool skipWhenTextInputFocused = false,
         Action? textBoxAction = null, Action? formFieldAction = null)
     {
-        // A chord that means something to a caret must never fall through to the
-        // document when a caret has it — including the find box's, which owns no
-        // formatting but must not lose the keystroke either.
-        bool caretAware = skipWhenTextInputFocused || textBoxAction is not null || formFieldAction is not null;
-
         var accelerator = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
         accelerator.Invoked += (_, args) =>
         {
-            if (textBoxAction is not null && _activeViewer?.IsEditingText == true)
+            if (DialogHost.IsOpen || (PaletteOpen && key is not (VirtualKey.Escape or VirtualKey.F or VirtualKey.K))) return;
+            if (Presenting)
             {
-                textBoxAction();
+                if (key is VirtualKey.Escape or VirtualKey.F11 or VirtualKey.L) ExitPresentation();
                 args.Handled = true;
                 return;
             }
-            if (formFieldAction is not null && _activeViewer?.IsFormFieldFocused == true)
+            if (requiresDocument && (_showHome || _activeViewer is null)) return;
+            if (_activeViewer?.TryPageMenuShortcut(key, modifiers) == true)
             {
-                formFieldAction();
                 args.Handled = true;
                 return;
             }
-            if (caretAware && IsTextInputFocused())
+            if (key is VirtualKey.A or VirtualKey.Delete or VirtualKey.Application or VirtualKey.F10 && CurrentView?.IsSidebarListFocused() == true)
+                return; // the ListView owns selection and page deletion
+            switch (ReadingShortcuts.Route(_activeViewer?.IsEditingText == true,
+                _activeViewer?.IsFormFieldFocused == true, IsTextInputFocused(),
+                textBoxAction is not null, formFieldAction is not null, skipWhenTextInputFocused))
             {
-                return; // leave args.Handled false so the text box gets the key
+                case ReadingShortcuts.Target.TextBox: textBoxAction!(); break;
+                case ReadingShortcuts.Target.Form: formFieldAction!(); break;
+                case ReadingShortcuts.Target.Document when action is not null: action(); break;
+                default: return;
             }
-            if (action is not null && (!requiresDocument || _activeViewer is not null))
-            {
-                action();
-                args.Handled = true;
-            }
+            args.Handled = true;
         };
         ((UIElement)Content).KeyboardAccelerators.Add(accelerator);
     }
@@ -2006,7 +2607,7 @@ public sealed partial class MainWindow : Window
 
     private void Content_KeyDown(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Handled || _activeViewer is null || Palette.IsOpen || IsTextInputFocused())
+        if (e.Handled || _activeViewer is null || _showHome || Presenting || PaletteOpen || IsTextInputFocused())
         {
             return;
         }
@@ -2053,11 +2654,11 @@ public sealed partial class MainWindow : Window
                 }
                 else if (!shift)
                 {
-                    _activeViewer.GoToPage(_activeViewer.CurrentPage + 1);
+                    _activeViewer.StepPage(+1);
                 }
                 break;
             case VirtualKey.P:
-                _activeViewer.GoToPage(_activeViewer.CurrentPage - 1);
+                _activeViewer.StepPage(-1);
                 break;
             case VirtualKey.G when shift:
                 _activeViewer.GoToPage(_activeViewer.PageCount - 1, recordHistory: true);
@@ -2093,9 +2694,17 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        // Presentation mode owns the keyboard while active (Esc/F5 exit via
-        // their accelerators).
-        if (Presentation.IsActive)
+        if (DialogHost.IsOpen || PaletteOpen) return;
+        // Intercept before TabView or a focused PDF field processes Tab.
+        if (e.Key == VirtualKey.Tab && IsKeyDown(VirtualKey.Control) && !IsKeyDown(VirtualKey.Menu))
+        {
+            if (!Presenting) CycleTab(IsKeyDown(VirtualKey.Shift));
+            e.Handled = true;
+            return;
+        }
+
+        // Presentation owns navigation. Esc and Ctrl+L exit via accelerators.
+        if (Presenting)
         {
             switch (e.Key)
             {
@@ -2103,27 +2712,25 @@ public sealed partial class MainWindow : Window
                 case VirtualKey.Down:
                 case VirtualKey.Space:
                 case VirtualKey.PageDown:
-                    Presentation.Next();
+                    _presentation?.Next();
                     e.Handled = true;
                     break;
                 case VirtualKey.Left:
                 case VirtualKey.Up:
                 case VirtualKey.PageUp:
-                    Presentation.Prev();
+                    _presentation?.Prev();
                     e.Handled = true;
                     break;
             }
             return;
         }
 
-        if (_activeViewer is null || Palette.IsOpen || IsTextInputFocused())
+        // The highlight menu and color sliders own navigation keys while open.
+        if (_activeViewer is null || _activeViewer.HighlightControlsOpen || _showHome || IsTextInputFocused())
         {
             return;
         }
-        if (IsKeyDown(VirtualKey.Control) || IsKeyDown(VirtualKey.Menu))
-        {
-            return;
-        }
+        if (IsKeyDown(VirtualKey.Menu)) return;
         // Sidebar thumbnails/outline/bookmarks keep their own arrow navigation.
         if (FocusManager.GetFocusedElement(Content.XamlRoot)
             is Microsoft.UI.Xaml.Controls.Primitives.SelectorItem or TreeViewItem)
@@ -2131,6 +2738,18 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        bool ctrl = IsKeyDown(VirtualKey.Control);
+        bool shift = IsKeyDown(VirtualKey.Shift);
+        if (ctrl && shift) return;
+        if ((ctrl || shift) && e.Key is VirtualKey.PageUp or VirtualKey.PageDown)
+        {
+            int delta = (e.Key == VirtualKey.PageUp ? -1 : 1) * (shift ? 10 : 1);
+            if (shift) _activeViewer.GoToPage(_activeViewer.CurrentPage + delta, recordHistory: true);
+            else _activeViewer.StepPage(delta);
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key is not (VirtualKey.Home or VirtualKey.End)) return;
         switch (e.Key)
         {
             case VirtualKey.Up:
@@ -2140,10 +2759,10 @@ public sealed partial class MainWindow : Window
                 _activeViewer.ScrollByLines(+3);
                 break;
             case VirtualKey.Left:
-                _activeViewer.GoToPage(_activeViewer.CurrentPage - 1);
+                _activeViewer.StepPage(-1);
                 break;
             case VirtualKey.Right:
-                _activeViewer.GoToPage(_activeViewer.CurrentPage + 1);
+                _activeViewer.StepPage(+1);
                 break;
             case VirtualKey.PageUp:
                 _activeViewer.ScrollByViewport(-0.9);
@@ -2170,13 +2789,27 @@ public sealed partial class MainWindow : Window
 
     private void CloseCurrentTab()
     {
+        if (_showHome)
+        {
+            HomeButton_Click(this, null!);
+            return;
+        }
         if (Tabs.SelectedItem is TabViewItem tab)
         {
-            CloseTab(tab);
+            _ = CloseTabWithPromptAsync(tab);
         }
     }
 
     // ---------------------------------------------------------------- find in document
+
+
+    private void SearchRow_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        bool wrap = e.NewSize.Width < 680;
+        Grid.SetRow(QueryControls, wrap ? 1 : 0);
+        Grid.SetColumn(QueryControls, wrap ? 0 : 1);
+        Grid.SetColumnSpan(QueryControls, wrap ? 2 : 1);
+    }
 
     private void ShowFindBar()
     {
@@ -2184,9 +2817,17 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        bool opening = FindBar.Visibility != Visibility.Visible;
+        _palette?.Hide();
         FindBar.Visibility = Visibility.Visible;
+        CommandsTab.IsChecked = false;
+        DocumentTab.IsEnabled = true;
+        DocumentTab.IsChecked = true;
+        DocumentActions.Visibility = Visibility.Visible;
+        FindPrev.IsEnabled = FindNext.IsEnabled = _searchHits.Count > 1;
+        FindBox.PlaceholderText = "Find in document";
         // Prefill from the selection BEFORE SelectAll, so typing replaces it.
-        if (_activeViewer?.HasSelection == true)
+        if (opening && _activeViewer?.HasSelection == true)
         {
             FindBox.Text = _activeViewer.SelectedText.Split('\n')[0].Trim();
         }
@@ -2205,21 +2846,48 @@ public sealed partial class MainWindow : Window
             return;
         }
         FindBar.Visibility = Visibility.Collapsed;
+        if (PaletteOpen) FindBox.Text = "";
+        _palette?.Hide();
+        ResetDocumentSearch();
+    }
+
+    private void ResetDocumentSearch()
+    {
         _searchCts?.Cancel();
+        _searchCts = null;
+        DocumentResults.Visibility = Visibility.Collapsed;
+        DocumentResults.ItemsSource = null;
+        FindPrev.IsEnabled = FindNext.IsEnabled = false;
         _activeViewer?.ClearSearch();
-        _searchHits = [];
+        _searchHits.Clear();
         _activeHitIndex = -1;
         FindCount.Text = "";
     }
 
     private void FindClose_Click(object sender, RoutedEventArgs e) => HideFindBar();
-    private void FindBox_TextChanged(object sender, TextChangedEventArgs e) => RunSearch();
+    private void FindBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (FindBar.Visibility != Visibility.Visible) return;
+        if (PaletteOpen) _palette!.Filter(FindBox.Text);
+        else RunSearch();
+    }
+
+    private void DocumentResult_Click(object sender, ItemClickEventArgs e)
+    {
+        if (e.ClickedItem is not SearchHit hit || _activeViewer?.PageCount <= hit.PageIndex) return;
+        int index = _searchHits.IndexOf(hit);
+        if (index < 0) return;
+        _activeHitIndex = index;
+        _activeViewer?.HighlightHit(hit);
+        UpdateFindCount();
+    }
     private void MatchCase_Click(object sender, RoutedEventArgs e) => RunSearch();
     private void FindNext_Click(object sender, RoutedEventArgs e) => StepHit(+1);
     private void FindPrev_Click(object sender, RoutedEventArgs e) => StepHit(-1);
 
     private void FindBox_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (PaletteOpen) { _palette!.HandleKey(e); return; }
         if (e.Key == VirtualKey.Enter)
         {
             bool shift = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift)
@@ -2231,24 +2899,19 @@ public sealed partial class MainWindow : Window
 
     private async void RunSearch()
     {
-        _searchCts?.Cancel();
-        var cts = new CancellationTokenSource();
-        _searchCts = cts;
-
+        if (PaletteOpen || FindBar.Visibility != Visibility.Visible) return;
         string query = FindBox.Text;
-        var viewer = _activeViewer;
-        var document = CurrentView?.Viewer.Document;
-
-        viewer?.ClearSearch();
-        var collected = new List<SearchHit>();
-        _searchHits = collected;
-        _activeHitIndex = -1;
-        FindCount.Text = "";
-
-        if (string.IsNullOrEmpty(query) || viewer is null || document is null)
+        if (string.IsNullOrEmpty(query) || _activeViewer is not { } viewer ||
+            CurrentView is null || viewer.Document is not { } document)
         {
+            ResetDocumentSearch();
             return;
         }
+        ResetDocumentSearch();
+        var cts = new CancellationTokenSource();
+        _searchCts = cts;
+        FindCount.Text = "Searching…";
+        DocumentResults.ItemsSource = _searchHits;
 
         try
         {
@@ -2262,16 +2925,17 @@ public sealed partial class MainWindow : Window
             await search.RunAsync(
                 onPageHits: hits => DispatcherQueue.TryEnqueue(() =>
                 {
-                    if (_searchCts != cts)
+                    if (_searchCts != cts || viewer != _activeViewer || document != viewer.Document || cts.IsCancellationRequested)
                     {
                         return; // superseded by a newer query
                     }
-                    collected.AddRange(hits);
-                    viewer.SetSearchResults(collected);
-                    if (_activeHitIndex < 0 && collected.Count > 0)
+                    foreach (var hit in hits) _searchHits.Add(hit);
+                    viewer.AppendSearchResults(hits);
+                    if (_activeHitIndex < 0 && _searchHits.Count > 0)
                     {
+                        DocumentResults.Visibility = Visibility.Visible;
                         _activeHitIndex = 0;
-                        viewer.HighlightHit(collected[0]);
+                        viewer.HighlightHit(_searchHits[0]);
                     }
                     UpdateFindCount();
                 }),
@@ -2280,7 +2944,7 @@ public sealed partial class MainWindow : Window
 
             DispatcherQueue.TryEnqueue(() =>
             {
-                if (_searchCts == cts && collected.Count == 0)
+                if (_searchCts == cts && _searchHits.Count == 0)
                 {
                     FindCount.Text = "No results";
                 }
@@ -2307,6 +2971,12 @@ public sealed partial class MainWindow : Window
     private void UpdateFindCount()
     {
         int n = _searchHits.Count;
+        FindPrev.IsEnabled = FindNext.IsEnabled = n > 1;
+        if (_activeHitIndex >= 0 && DocumentResults.SelectedIndex != _activeHitIndex)
+        {
+            DocumentResults.SelectedIndex = _activeHitIndex;
+            if (DocumentResults.SelectedItem is { } selected) DocumentResults.ScrollIntoView(selected);
+        }
         FindCount.Text = n == 0 ? "" : $"{_activeHitIndex + 1} of {n}";
     }
 
@@ -2333,22 +3003,31 @@ public sealed partial class MainWindow : Window
         if (!File.Exists(path))
         {
             ShowError($"File not found: {path}");
+            UpdateStartPageVisibility();
             return;
         }
-        OpenOrActivate(path);
+        path = Path.GetFullPath(path);
+        if (initialZoom is double zoom && (!double.IsFinite(zoom) || zoom <= 0)) initialZoom = null;
+        OpenOrActivate(path, initialZoom);
 
-        // Command-line overrides for scripted testing.
-        if ((initialPage ?? initialZoom) is not null && CurrentView is { } view)
+        // Await the specific tab's in-flight load before the next activation
+        // or initial page/zoom override can change its reading position.
+        if (CurrentView is not { } view ||
+            !string.Equals(view.FilePath, path, StringComparison.OrdinalIgnoreCase))
         {
-            await view.EnsureLoadedAsync(null);
-            if (initialZoom is double z)
-            {
-                view.Viewer.SetZoom(z);
-            }
-            if (initialPage is int p)
-            {
-                view.Viewer.GoToPage(p - 1);
-            }
+            return;
+        }
+
+        await view.EnsureLoadedAsync(null);
+        if (!view.IsDocumentLoaded || view.LoadError is not null) return;
+
+        if (initialZoom is double z && view.Viewer.Zoom != z)
+        {
+            view.Viewer.SetZoom(z);
+        }
+        if (initialPage is int p && p > 0)
+        {
+            view.Viewer.GoToPage(p - 1);
         }
     }
 
@@ -2376,7 +3055,8 @@ public sealed partial class MainWindow : Window
             // so the user types into them and nothing happens.
             view.ShowNotice(
                 "XFA form",
-                "This document uses an XFA form, which Rune cannot fill. Adobe Acrobat can open it.",
+                "Rune cannot fill this XFA form." + (view.SignatureCount > 0 ?
+                    " It also contains digital signatures. Saving changes can invalidate them. Rune does not verify signatures." : ""),
                 InfoBarSeverity.Warning,
                 dismissKey: "xfa");
             return;
@@ -2387,8 +3067,8 @@ public sealed partial class MainWindow : Window
         {
             view.ShowNotice(
                 signatures == 1 ? "Digitally signed" : $"{signatures} digital signatures",
-                "Rune does not verify signatures. Open Signature details to see what it can read.",
-                InfoBarSeverity.Informational,
+                "Saving changes can invalidate signatures. Rune does not verify them. Use Save As to keep the original.",
+                InfoBarSeverity.Warning,
                 dismissKey: "signatures");
         }
     }
@@ -2400,6 +3080,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (!await view.Viewer.CommitTextAsync()) return;
         // Flatten is irreversible in the file and clears the undo history, so
         // it always asks — and says plainly what will be lost.
         var confirm = new ContentDialog
@@ -2407,33 +3088,53 @@ public sealed partial class MainWindow : Window
             Title = "Flatten annotations?",
             Content = "Highlights, notes, ink and filled form fields become part of the page. "
                     + "They can no longer be edited, moved or deleted, and this cannot be undone.\n\n"
-                    + "The change is not written to disk until you save.",
-            PrimaryButtonText = "Flatten",
+                    + "Flatten a copy to keep this document editable. Flattening this document clears undo history and takes effect on disk when you save.",
+            PrimaryButtonText = "Flatten a copy…",
+            SecondaryButtonText = "Flatten this document",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,
         };
-        if (await ShowDialogAsync(confirm) != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
+        var choice = await ShowDialogAsync(confirm);
+        if (choice == ContentDialogResult.None) return;
         try
         {
             view.Viewer.KillFormFocus();
-            int changed = await view.FlattenDocumentAsync();
-            UpdateToolbarForActive(); // flatten removes what made the item enabled
-            // Not ShowError: this succeeded. Reporting it through the error
-            // channel gave it a red bar, an error icon and error semantics for
-            // screen readers.
-            ShowNotice(
-                changed == 0
-                    ? "Nothing to flatten."
-                    : $"Flattened {changed} page{(changed == 1 ? "" : "s")}. Save to write the change to disk.",
-                changed == 0 ? InfoBarSeverity.Informational : InfoBarSeverity.Success);
+            string? path = null;
+            FlattenReport? report;
+            if (choice == ContentDialogResult.Primary)
+            {
+                var picked = await FilePickerHost.PickSaveAsync(
+                    WinRT.Interop.WindowNative.GetWindowHandle(this),
+                    Path.GetFileNameWithoutExtension(view.FilePath) + " (flattened)", "PDF document", ".pdf");
+                if (picked.Failed) throw new IOException(FilePickerHost.FailureMessage);
+                if (picked.File is not { } file) return;
+                if (IsOpenDestination(file.Path)) throw new IOException("Choose a destination that is not open in Rune.");
+                path = file.Path;
+                report = await view.Viewer.RunOnRenderThreadAsync(PdfWorkPriority.Interactive,
+                    () => document.SaveFlattenedCopy(file.Path));
+            }
+            else
+            {
+                report = await view.FlattenDocumentAsync();
+                UpdateToolbarForActive();
+            }
+            if (report is null) return;
+            if (report.FailedPages.Count > 0)
+            {
+                var pages = string.Join(", ", report.FailedPages.Take(12));
+                if (report.FailedPages.Count > 12) pages += "…";
+                string result = path != null ? "No copy was saved." : $"{report.Changed} pages changed.";
+                view.ShowNotice("Flatten incomplete", $"Couldn’t flatten pages {pages}. {result}", InfoBarSeverity.Error);
+            }
+            else if (report.Changed == 0)
+                view.ShowNotice(null, "Nothing to flatten.", InfoBarSeverity.Informational);
+            else if (path != null) OpenOrActivate(path);
+            else view.ShowNotice(null, $"Flattened {report.Changed} page{(report.Changed == 1 ? "" : "s")}. Save to write the changes.",
+                InfoBarSeverity.Success);
         }
         catch (Exception ex)
         {
-            ShowError($"Flatten failed: {ex.Message}");
+            view.ShowNotice("Flatten failed", ex.Message, InfoBarSeverity.Error);
         }
     }
 

@@ -27,6 +27,22 @@ public sealed partial class NoticeHost : UserControl
     /// </summary>
     private readonly HashSet<string> _dismissed = [];
 
+    private bool _hasRecovery;
+
+    public void ShowRecovery(string title, string message, string label, Action action)
+    {
+        var button = new Button { Content = label };
+        button.Click += (_, _) =>
+        {
+            Clear();
+            action();
+        };
+        Clear();
+        Show(title, message, InfoBarSeverity.Error);
+        Bar.ActionButton = button;
+        _hasRecovery = true;
+    }
+
     public NoticeHost()
     {
         InitializeComponent();
@@ -43,7 +59,7 @@ public sealed partial class NoticeHost : UserControl
     /// </param>
     public bool Show(string? title, string message, InfoBarSeverity severity, string? dismissKey = null)
     {
-        if (dismissKey is not null && _dismissed.Contains(dismissKey))
+        if (_hasRecovery || (dismissKey is not null && _dismissed.Contains(dismissKey)))
         {
             return false;
         }
@@ -61,6 +77,8 @@ public sealed partial class NoticeHost : UserControl
     public void Clear()
     {
         _currentKey = null;
+        _hasRecovery = false;
+        Bar.ActionButton = null;
         Bar.IsOpen = false;
         Card.Visibility = Visibility.Collapsed;
     }
@@ -75,6 +93,8 @@ public sealed partial class NoticeHost : UserControl
             _dismissed.Add(_currentKey);
         }
         _currentKey = null;
+        _hasRecovery = false;
+        Bar.ActionButton = null;
         Card.Visibility = Visibility.Collapsed;
     }
 }

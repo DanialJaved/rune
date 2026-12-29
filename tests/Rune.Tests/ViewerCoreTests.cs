@@ -2,8 +2,68 @@ using Rune.Engine;
 
 namespace Rune.Tests;
 
+public class HighlightPlacementTests
+{
+    [Theory]
+    [InlineData(20, 40, 35, false, 44)]
+    [InlineData(405, 470, 435, true, 401)]
+    [InlineData(730, 810, 750, true, 726)]
+    [InlineData(-40, 920, 200, false, 204)]
+    [InlineData(-40, 920, 625, true, 621)]
+    public void PickerUsesVisibleSideOfScrolledSelection(int top, int bottom, int click, bool above, int expectedY)
+    {
+        var viewport = new DipRect(1559, 30983, 1320, 800);
+        var anchor = ViewerGeometry.HighlightAnchor(viewport, 2110, viewport.Y + click,
+            new DipRect(viewport.X, viewport.Y + top, viewport.Width, bottom - top), picker: true);
+        Assert.Equal(above ? ViewerGeometry.HighlightSide.Top : ViewerGeometry.HighlightSide.Bottom, anchor.Side);
+        Assert.Equal(viewport.Y + expectedY, anchor.Y);
+        Assert.Equal(2110, anchor.X);
+        Assert.Equal(above ? expectedY : 800 - expectedY, anchor.Space);
+    }
+
+    [Theory]
+    [InlineData(20, ViewerGeometry.HighlightSide.Right, 324)]
+    [InlineData(650, ViewerGeometry.HighlightSide.Left, 646)]
+    public void PickerFitsBesideShortMark(int left, ViewerGeometry.HighlightSide side, int anchorX)
+    {
+        var viewport = new DipRect(0, 1000, 980, 650);
+        var mark = new DipRect(left, 1340, 300, 30);
+        var picker = ViewerGeometry.HighlightAnchor(viewport, left + 10, 1350, mark, picker: true);
+        Assert.Equal(side, picker.Side);
+        Assert.Equal(anchorX, picker.X);
+        Assert.Equal(1350, picker.Y);
+        Assert.Equal(viewport.Height, picker.Space);
+    }
+
+    [Fact]
+    public void PickerCanFlipBelowWhereSmallToolbarFitsAbove()
+    {
+        var viewport = new DipRect(200, 300, 800, 700);
+        var mark = new DipRect(200, 400, 650, 30);
+        var bar = ViewerGeometry.HighlightAnchor(viewport, 205, 405, mark, picker: false);
+        var picker = ViewerGeometry.HighlightAnchor(viewport, 205, 405, mark, picker: true);
+        Assert.Equal(ViewerGeometry.HighlightSide.Top, bar.Side);
+        Assert.Equal(ViewerGeometry.HighlightSide.Bottom, picker.Side);
+        Assert.Equal(434, picker.Y);
+        Assert.Equal(380, picker.X);
+    }
+}
+
 public class PageLayoutTests
 {
+    [Theory]
+    [InlineData(1810, 900, 900, 1810)]
+    [InlineData(0, 1810, 900, 1810)]
+    [InlineData(900, 1810, 1810, 900)]
+    [InlineData(0, 0, 900, 900)]
+    public void Resize_UsesCurrentWindowForVisiblePages(int resizing, int actual, int reported, int expected)
+    {
+        double height = ViewerGeometry.Extent(resizing, actual, reported);
+        Assert.Equal(expected, height);
+        var layout = new PageLayout(ThreeLetterPages, 1, 0, 1000, height);
+        Assert.Equal(expected == 1810 ? 2 : 1, layout.PagesInVerticalRange(0, height).Last);
+    }
+
     private static readonly (float, float)[] ThreeLetterPages =
     [
         (612f, 792f), (612f, 792f), (612f, 792f),
@@ -96,6 +156,34 @@ public class PageLayoutTests
 
 public class TileMathTests
 {
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(1.75)]
+    [InlineData(2.0)]
+    public void FinalTilesShareAPixelAlignedPageOrigin(double raster)
+    {
+        var logical = new DipRect(63.66, 1047.31, 1578.77, 2203.95);
+        int w = (int)Math.Round(logical.Width * raster);
+        int h = (int)Math.Round(logical.Height * raster);
+        var page = TileMath.RasterBounds(logical, w, h, raster);
+        Assert.Equal(Math.Round(logical.X * raster), page.X * raster, 8);
+        Assert.Equal(Math.Round(logical.Y * raster), page.Y * raster, 8);
+        Assert.Equal(w, page.Width * raster, 8);
+        Assert.Equal(h, page.Height * raster, 8);
+        var (cols, rows) = TileMath.GridFor(w, h);
+        for (int row = 0; row < rows; row++)
+        for (int col = 0; col < cols; col++)
+        {
+            var (x, y, width, height) = TileMath.TileWindow(w, h, row, col);
+            Assert.Equal(Math.Round(logical.X * raster) + x + width,
+                (page.X + x / raster + width / raster) * raster, 8);
+            Assert.Equal(Math.Round(logical.Y * raster) + y + height,
+                (page.Y + y / raster + height / raster) * raster, 8);
+        }
+    }
+
     [Fact]
     public void SmallPage_IsSingleTile()
     {
