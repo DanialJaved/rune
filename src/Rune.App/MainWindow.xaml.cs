@@ -53,7 +53,12 @@ public sealed partial class MainWindow : Window
         ApplyTheme(_state.Settings.Theme);
         NightButton.IsChecked = _state.Settings.NightMode;
         RestoreWindowPlacement();
-        AppWindow.Changed += (_, _) => CaptureWindowPlacement();
+        AppWindow.Changed += (_, _) =>
+        {
+            CaptureWindowPlacement();
+            UpdateTabEdgeHitArea();
+        };
+        UpdateTabEdgeHitArea();
 
         // With the theme set to "System", flipping Windows' theme changes
         // ActualTheme without going through ApplyTheme — the caption buttons
@@ -196,6 +201,7 @@ public sealed partial class MainWindow : Window
         double scale = Content.XamlRoot?.RasterizationScale ?? 1.0;
         double inset = AppWindow.TitleBar.RightInset / scale;
         TitleBarDragArea.MinWidth = Math.Max(48, inset + 48);
+        UpdateTabEdgeHitArea();
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -349,6 +355,7 @@ public sealed partial class MainWindow : Window
             Tag = view,
             IconSource = new SymbolIconSource { Symbol = Symbol.Document },
         };
+        UpdateTabHeightForEdgeHitArea(tab);
         Tabs.TabItems.Add(tab);
         if (select)
         {
