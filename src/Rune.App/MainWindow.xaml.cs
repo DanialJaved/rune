@@ -330,6 +330,7 @@ public sealed partial class MainWindow : Window
     private void BindView(DocumentView view)
     {
         view.Owner = this;
+        view.Viewer.MiddleMouseDragScroll = _state.Settings.MiddleMouseDragScroll;
         view.Viewer.LinkActivated += Viewer_LinkActivated;
         view.Viewer.NoteRequested += Viewer_NoteRequested;
         view.Viewer.FormAppearanceRequested += Viewer_FormAppearanceRequested;
@@ -1851,6 +1852,7 @@ public sealed partial class MainWindow : Window
         var sidebarCheck = new CheckBox { Content = "Show the sidebar when a document opens", IsChecked = _state.Settings.SidebarOpenByDefault };
         var thumbsCheck = new CheckBox { Content = "Show recent documents as thumbnails on the start page", IsChecked = _state.Settings.ShowRecentThumbnails };
         var vimCheck = new CheckBox { Content = "Keyboard navigation (j/k scroll, gg/G first/last page, n next hit)", IsChecked = _state.Settings.VimKeys };
+        var middlePanCheck = new CheckBox { Content = "Hold middle mouse button to drag the page", IsChecked = _state.Settings.MiddleMouseDragScroll };
 
         var awakeCheck = new CheckBox { Content = "Keep the screen awake while reading", IsChecked = _state.Settings.KeepAwakeWhileReading };
         themeBox.Header = "Theme";
@@ -1875,6 +1877,7 @@ public sealed partial class MainWindow : Window
         readingPanel.Children.Add(sidebarCheck);
         readingPanel.Children.Add(awakeCheck);
         readingPanel.Children.Add(vimCheck);
+        readingPanel.Children.Add(middlePanCheck);
         // Keep every section discoverable on short screens. Collapsing a
         // section retains its controls, including any unsaved preferences.
         var reminders = new CheckBox
@@ -1922,6 +1925,11 @@ public sealed partial class MainWindow : Window
             UpdateReadingPower();
             _state.Settings.ShowRecentThumbnails = thumbsCheck.IsChecked == true;
             _state.Settings.VimKeys = vimCheck.IsChecked == true;
+            _state.Settings.MiddleMouseDragScroll = middlePanCheck.IsChecked == true;
+            foreach (var view in WindowsById.Values.SelectMany(window => window.AllDocumentViews()))
+            {
+                view.Viewer.MiddleMouseDragScroll = _state.Settings.MiddleMouseDragScroll;
+            }
             ApplyTheme(_state.Settings.Theme);
             _store.Save(_state);
             if (!_state.Settings.ShowRecentThumbnails) _thumbnails.ForgetAll();

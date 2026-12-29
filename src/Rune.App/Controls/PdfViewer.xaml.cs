@@ -335,6 +335,7 @@ public sealed partial class PdfViewer : UserControl
         Canvas.RightTapped += Canvas_RightTapped;
         Canvas.PointerEntered += Canvas_PointerEntered;
         ResetCursor();
+        Unloaded += (_, _) => EndMiddleMousePan();
 
         // A gesture the system takes away never raises PointerReleased. Touch
         // makes that routine — the ScrollViewer's pan wins the contact and the
@@ -1917,6 +1918,10 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (TryUpdateMiddleMousePan(e))
+        {
+            return;
+        }
         UpdatePointer(e);
         var doc = DocumentPointFromPointer(e);
 
@@ -1993,7 +1998,7 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_PointerExited(object sender, PointerRoutedEventArgs e)
     {
-        ResetCursor();
+        if (_middlePanPointer is null) ResetCursor();
         // Leave no ghost stranded at the edge when the pointer goes elsewhere.
         if (UpdateStampHover(null))
         {
@@ -2003,6 +2008,10 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        if (TryBeginMiddleMousePan(e))
+        {
+            return;
+        }
         if (!e.GetCurrentPoint(Canvas).Properties.IsLeftButtonPressed)
         {
             return;
@@ -2136,6 +2145,10 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (TryEndMiddleMousePan(e, cancelled: false))
+        {
+            return;
+        }
         var point = DocumentPointFromPointer(e);
         bool click = _highlightPress is { } press && press.Id == e.Pointer.PointerId &&
             Math.Abs(point.X - press.Start.X) < 4 && Math.Abs(point.Y - press.Start.Y) < 4;
@@ -2157,7 +2170,12 @@ public sealed partial class PdfViewer : UserControl
     /// mid-gesture with panning still switched off.
     /// </summary>
     private void Canvas_PointerCanceled(object sender, PointerRoutedEventArgs e)
-        => EndPointerGesture(e.Pointer, docPoint: null, cancelled: true);
+    {
+        if (!TryEndMiddleMousePan(e, cancelled: true))
+        {
+            EndPointerGesture(e.Pointer, docPoint: null, cancelled: true);
+        }
+    }
 
     /// <summary>
     /// Unwinds whichever drag was in flight and hands panning back. Returns true
@@ -2774,6 +2792,7 @@ public sealed partial class PdfViewer : UserControl
 
     private void UpdatePointer(PointerRoutedEventArgs e)
     {
+        if (_middlePanPointer is not null) return;
         if (e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse) return;
         var pos = e.GetCurrentPoint(this).Position;
         if (pos.X < 0 || pos.Y < 0 || pos.X >= ActualWidth || pos.Y >= ActualHeight)

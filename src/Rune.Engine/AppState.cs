@@ -63,6 +63,9 @@ public sealed class AppSettings
     /// <summary>Enable j/k/g/G-style navigation keys.</summary>
     public bool VimKeys { get; set; } = true;
 
+    /// <summary>Hold the middle mouse button and drag to pan the document.</summary>
+    public bool MiddleMouseDragScroll { get; set; } = true;
+
     // AutoCheckUpdates / LastUpdateCheckUtc used to live here. Rune no longer
     // updates itself — the Store does — so both are gone. Existing state.json
     // files still carry the keys; System.Text.Json ignores unknown properties,
