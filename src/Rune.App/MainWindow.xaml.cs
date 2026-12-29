@@ -63,8 +63,11 @@ public sealed partial class MainWindow : Window
         TipLink.Click += (_, _) => SupportReminder.IsOpen = false;
         ApplyTheme(_state.Settings.Theme);
         NightButton.IsChecked = _state.Settings.NightMode;
-        if (sharedState is null) RestoreWindowPlacement();
-        else CaptureWindowPlacement(); // a detached window gets native default placement
+        if (sharedState is not null)
+        {
+            _placementReady = true;
+            CaptureWindowPlacement(); // a detached window gets native default placement
+        }
         UpdateTabEdgeHitArea();
 
         // With the theme set to "System", flipping Windows' theme changes
