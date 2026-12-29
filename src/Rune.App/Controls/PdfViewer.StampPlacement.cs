@@ -316,11 +316,6 @@ public sealed partial class PdfViewer
             return;
         }
 
-        // Past MaxSingleTilePx a bitmap silently fails to draw inside a
-        // CanvasVirtualControl session, taking the dashed outline below down
-        // with it and leaving no preview at all. Both callers cap their pixels
-        // at decode time so this should be unreachable; degrade to an
-        // outline-only preview rather than to nothing if one ever slips past.
         EnsureGhostBitmap(bgra);
         if (_pendingGhost is { } ghost)
         {
@@ -358,20 +353,9 @@ public sealed partial class PdfViewer
             return;
         }
 
-        // Past MaxSingleTilePx a bitmap silently fails to draw inside a
-        // CanvasVirtualControl session. Both callers cap their pixels at decode
-        // time, so this should be unreachable.
-        if (_pendingPixelW > TileMath.MaxSingleTilePx || _pendingPixelH > TileMath.MaxSingleTilePx)
-        {
-            _ghostFailed = true;
-            return;
-        }
-
         try
         {
-            _pendingGhost = CanvasBitmap.CreateFromBytes(
-                Canvas, SignatureMatte.ToPremultiplied(bgra), _pendingPixelW, _pendingPixelH,
-                DirectXPixelFormat.B8G8R8A8UIntNormalized, 96, CanvasAlphaMode.Premultiplied);
+            _pendingGhost = CreatePicturePreview(bgra, _pendingPixelW, _pendingPixelH, 0);
         }
         catch (Exception ex)
         {
@@ -379,5 +363,30 @@ public sealed partial class PdfViewer
             _ghostFailed = true;
             Rune.Services.ErrorLog.Default.Write(nameof(PdfViewer), ex);
         }
+    }
+
+    private CanvasBitmap CreatePicturePreview(byte[] bgra, int width, int height, int rotation)
+    {
+        // Only the interactive overlay needs to fit inside one Win2D tile.
+        double scale = Math.Min(1, (double)TileMath.MaxSingleTilePx / Math.Max(width, height));
+        int w = Math.Max(1, (int)Math.Round(width * scale));
+        int h = Math.Max(1, (int)Math.Round(height * scale));
+        if (scale < 1)
+        {
+            var preview = new byte[w * h * 4];
+            for (int y = 0; y < h; y++)
+            {
+                int row = (int)((y + 0.5) / h * height) * width;
+                for (int x = 0; x < w; x++)
+                {
+                    int src = row + (int)((x + 0.5) / w * width);
+                    Buffer.BlockCopy(bgra, src * 4, preview, (y * w + x) * 4, 4);
+                }
+            }
+            bgra = preview;
+        }
+        var (pixels, pw, ph) = SignatureMatte.RotateQuarterTurns(bgra, w, h, rotation);
+        return CanvasBitmap.CreateFromBytes(Canvas, SignatureMatte.ToPremultiplied(pixels), pw, ph,
+            DirectXPixelFormat.B8G8R8A8UIntNormalized, 96, CanvasAlphaMode.Premultiplied);
     }
 }

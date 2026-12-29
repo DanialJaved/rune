@@ -556,12 +556,9 @@ public sealed partial class MainWindow
         SavedSignature? loaded;
         try
         {
-            // Capped at decode time, like the signature import, because past
-            // MaxSingleTilePx a bitmap silently fails to draw inside the
-            // CanvasVirtualControl session the hover ghost lives in. OpenReadAsync
-            // rather than the path: a picked file can be a OneDrive placeholder.
+            // The preview has its own size limit. Embed the original resolution.
             using var stream = await file.OpenReadAsync();
-            loaded = await SignatureStore.TryLoadAsync(stream, file.Path, TileMath.MaxSingleTilePx);
+            loaded = await SignatureStore.TryLoadAsync(stream, file.Path);
         }
         catch (Exception ex)
         {

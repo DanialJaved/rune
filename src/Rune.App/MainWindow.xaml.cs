@@ -2041,7 +2041,6 @@ public sealed partial class MainWindow : Window
     {
         bool alreadyOpen = FindBar.Visibility == Visibility.Visible;
         ResetDocumentSearch();
-        Grid.SetRow(FindBar, 1);
         FindBar.Visibility = Visibility.Visible;
         CommandsTab.IsChecked = true;
         DocumentTab.IsChecked = false;
@@ -2760,7 +2759,6 @@ public sealed partial class MainWindow : Window
 
     // ---------------------------------------------------------------- find in document
 
-    private DocumentView? _searchView;
 
     private void SearchRow_SizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -2778,7 +2776,6 @@ public sealed partial class MainWindow : Window
         }
         bool opening = FindBar.Visibility != Visibility.Visible;
         _palette?.Hide();
-        Grid.SetRow(FindBar, 0);
         FindBar.Visibility = Visibility.Visible;
         CommandsTab.IsChecked = false;
         DocumentTab.IsEnabled = true;
@@ -2811,18 +2808,12 @@ public sealed partial class MainWindow : Window
         ResetDocumentSearch();
     }
 
-    private void ResetDocumentSearch(bool keepPane = false)
+    private void ResetDocumentSearch()
     {
         _searchCts?.Cancel();
         _searchCts = null;
-        if (!keepPane && _searchView is { } view)
-        {
-            view.Matches.ItemClick -= DocumentResult_Click;
-            view.Matches.ItemsSource = null;
-            view.ShowSearchResults(false);
-            if (CurrentView == view) SidebarButton.IsChecked = view.IsPaneOpen;
-            _searchView = null;
-        }
+        DocumentResults.Visibility = Visibility.Collapsed;
+        DocumentResults.ItemsSource = null;
         FindPrev.IsEnabled = FindNext.IsEnabled = false;
         _activeViewer?.ClearSearch();
         _searchHits.Clear();
@@ -2868,16 +2859,16 @@ public sealed partial class MainWindow : Window
         if (PaletteOpen || FindBar.Visibility != Visibility.Visible) return;
         string query = FindBox.Text;
         if (string.IsNullOrEmpty(query) || _activeViewer is not { } viewer ||
-            CurrentView is not { } view || viewer.Document is not { } document)
+            CurrentView is null || viewer.Document is not { } document)
         {
             ResetDocumentSearch();
             return;
         }
-        ResetDocumentSearch(keepPane: _searchView == view);
+        ResetDocumentSearch();
         var cts = new CancellationTokenSource();
         _searchCts = cts;
         FindCount.Text = "Searching…";
-        _searchView?.SetSearchStatus("Searching…");
+        DocumentResults.ItemsSource = _searchHits;
 
         try
         {
@@ -2899,16 +2890,7 @@ public sealed partial class MainWindow : Window
                     viewer.AppendSearchResults(hits);
                     if (_activeHitIndex < 0 && _searchHits.Count > 0)
                     {
-                        if (_searchView != view)
-                        {
-                            _searchView = view;
-                            view.Matches.ItemsSource = _searchHits;
-                            view.Matches.ItemClick += DocumentResult_Click;
-                            view.ShowSearchResults(true);
-                            SidebarButton.IsChecked = true;
-                            view.UpdateLayout();
-                        }
-                        view.SetSearchStatus("");
+                        DocumentResults.Visibility = Visibility.Visible;
                         _activeHitIndex = 0;
                         viewer.HighlightHit(_searchHits[0]);
                     }
@@ -2922,7 +2904,6 @@ public sealed partial class MainWindow : Window
                 if (_searchCts == cts && _searchHits.Count == 0)
                 {
                     FindCount.Text = "No results";
-                    _searchView?.SetSearchStatus("No matches in this document.");
                 }
             });
         }
@@ -2948,10 +2929,10 @@ public sealed partial class MainWindow : Window
     {
         int n = _searchHits.Count;
         FindPrev.IsEnabled = FindNext.IsEnabled = n > 1;
-        if (_searchView?.Matches is { } results && _activeHitIndex >= 0 && results.SelectedIndex != _activeHitIndex)
+        if (_activeHitIndex >= 0 && DocumentResults.SelectedIndex != _activeHitIndex)
         {
-            results.SelectedIndex = _activeHitIndex;
-            if (results.SelectedItem is { } selected) results.ScrollIntoView(selected);
+            DocumentResults.SelectedIndex = _activeHitIndex;
+            if (DocumentResults.SelectedItem is { } selected) DocumentResults.ScrollIntoView(selected);
         }
         FindCount.Text = n == 0 ? "" : $"{_activeHitIndex + 1} of {n}";
     }

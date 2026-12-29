@@ -597,7 +597,20 @@ public static class PdfiumNative
     public static (byte[] Bgra, int Width, int Height)? TryReadImagePixels(
         IntPtr document, IntPtr page, IntPtr imageObject)
     {
-        IntPtr bitmap = NativeMethods.FPDFImageObj_GetRenderedBitmap(document, page, imageObject);
+        // PDFium renders at the object's placed dimensions. Read at one
+        // point per source pixel so shrinking a picture never discards detail.
+        IntPtr bitmap = IntPtr.Zero;
+        if (NativeMethods.FPDFImageObj_GetImagePixelSize(imageObject, out uint w, out uint h) != 0 &&
+            NativeMethods.FPDFPageObj_GetMatrix(imageObject, out var original) != 0)
+        {
+            if (w == 0 || h == 0 || (ulong)w * h > 64 * 1024 * 1024) return null;
+            var native = new NativeMethods.ImageMatrix { A = w, D = h };
+            if (NativeMethods.FPDFPageObj_SetMatrix(imageObject, native) != 0)
+            {
+                try { bitmap = NativeMethods.FPDFImageObj_GetRenderedBitmap(document, page, imageObject); }
+                finally { NativeMethods.FPDFPageObj_SetMatrix(imageObject, original); }
+            }
+        }
         if (bitmap == IntPtr.Zero)
         {
             bitmap = NativeMethods.FPDFImageObj_GetBitmap(imageObject);

@@ -28,30 +28,12 @@
                     Grid.Row="0"
                     SelectionMode="Extended"
                     Padding="4,8"
-                    CanDragItems="True"
-                    CanReorderItems="True"
                     AllowDrop="True"
                     ContainerContentChanging="ThumbList_ContainerContentChanging"
                     SelectionChanged="ThumbList_SelectionChanged"
-                    DragItemsCompleted="ThumbList_DragItemsCompleted"
-                    DragOver="ThumbList_DragOver"
-                    Drop="ThumbList_Drop"
+                    DragLeave="ThumbList_DragLeave"
                     RightTapped="ThumbList_RightTapped"
                     KeyDown="ThumbList_KeyDown">
-                    <ListView.Footer>
-                        <StackPanel Margin="8,10,8,16" Spacing="6" AllowDrop="True"
-                                    DragOver="ThumbList_DragOver" Drop="ThumbList_Drop" Background="Transparent">
-                            <Button HorizontalAlignment="Stretch" Click="AppendBlank_Click"
-                                    AutomationProperties.Name="Add blank page at end">
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <SymbolIcon Symbol="Add" />
-                                    <TextBlock Text="Add blank page" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                            <Button Content="Add PDF or drop here" HorizontalAlignment="Stretch"
-                                    Click="AppendPdf_Click" AutomationProperties.Name="Append PDF files" />
-                        </StackPanel>
-                    </ListView.Footer>
                     <ListView.ItemsPanel>
                         <!-- Realize one extra viewport divided across both sides. -->
                         <ItemsPanelTemplate><ItemsStackPanel CacheLength="1" /></ItemsPanelTemplate>
@@ -95,6 +77,16 @@
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
+                <Grid x:Name="InsertionGuide" Height="18" VerticalAlignment="Top"
+                      Margin="16,0" IsHitTestVisible="False" Visibility="Collapsed" Opacity="0.8">
+                    <Grid.RenderTransform><TranslateTransform x:Name="GuideOffset" /></Grid.RenderTransform>
+                    <Border Background="{ThemeResource AccentFillColorDefaultBrush}" Height="1" />
+                    <Border Width="18" Height="18" CornerRadius="9" BorderThickness="1"
+                            BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                            Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+                        <FontIcon Glyph="&#xE710;" FontSize="10" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    </Border>
+                </Grid>
 
                 <TreeView
                     x:Name="OutlineTree"
@@ -203,34 +195,6 @@
                         <ContentPresenter Content="{Binding Foreground, ElementName=BookmarksTab}" ContentTemplate="{StaticResource BookmarksGlyph}" />
                     </ToggleButton>
                 </Grid>
-            </Grid>
-            <Grid x:Name="SearchPane" Visibility="Collapsed" Padding="6,8,8,0" RowSpacing="6">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
-                <TextBlock Text="Search results" Margin="10,4" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                <TextBlock x:Name="ResultsStatus" Grid.Row="1" Margin="10,8" TextWrapping="Wrap"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                <ListView Grid.Row="1" x:Name="DocumentResults" SelectionMode="Single"
-                          AutomationProperties.Name="Document matches" IsItemClickEnabled="True">
-                    <ListView.ItemContainerStyle>
-                        <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                            <Setter Property="Padding" Value="10,8" />
-                            <Setter Property="CornerRadius" Value="{StaticResource RadiusMedium}" />
-                        </Style>
-                    </ListView.ItemContainerStyle>
-                    <ListView.ItemTemplate>
-                        <DataTemplate x:DataType="engine:SearchHit">
-                            <StackPanel Spacing="3" AutomationProperties.Name="{x:Bind DisplayText}">
-                                <TextBlock Text="{x:Bind PageLabel}" Style="{StaticResource CaptionTextBlockStyle}"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock TextWrapping="Wrap" MaxLines="4" TextTrimming="CharacterEllipsis"><Run Text="{x:Bind Before}"/><Run Text="{x:Bind Match}" FontWeight="Bold"/><Run Text="{x:Bind After}"/></TextBlock>
-                            </StackPanel>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                </ListView>
             </Grid>
             <Thumb Width="6" HorizontalAlignment="Right" DragDelta="PaneGrip_DragDelta"
                    AutomationProperties.Name="Resize sidebar" ToolTipService.ToolTip="Drag to resize sidebar">

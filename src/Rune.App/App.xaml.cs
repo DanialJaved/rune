@@ -62,6 +62,11 @@ public partial class App : Application
         }
 
 #if RUNE_BENCHMARK
+        if (Environment.GetEnvironmentVariable("RUNE_CHECK_EDITING") is "1" or "manual")
+        {
+            await window.CheckEditingAsync();
+            return;
+        }
         if (Environment.GetEnvironmentVariable("RUNE_BENCH_SECONDARY") == "1")
         {
             int.TryParse(Environment.GetEnvironmentVariable("RUNE_BENCH_X"), out int x);

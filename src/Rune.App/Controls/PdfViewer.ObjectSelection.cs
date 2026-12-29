@@ -1,6 +1,7 @@
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Geometry;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml;
 using Rune.Engine;
 using Rune.Styles;
 using Windows.Foundation;
@@ -33,6 +34,63 @@ public sealed partial class PdfViewer
     /// points), and which kind it is.
     /// </summary>
     private (int Page, int Index, Rect Local, StampKind Kind)? _selected;
+
+    private Rect? _pictureOriginal;
+    private CanvasBitmap? _picturePreview;
+    private int _previewVersion;
+
+    private async void BeginPicturePreview()
+    {
+        if (_selected is not { Kind: StampKind.Image } item || _document is not { } document ||
+            _picturePreview != null) return;
+        int version = ++_previewVersion;
+        try
+        {
+            var image = await _scheduler.RunAsync(PdfWorkPriority.Interactive,
+                () => document.TryReadStampImage(item.Page, item.Index));
+            if (version != _previewVersion || image == null || document != _document) return;
+            _picturePreview = CreatePicturePreview(image.Bgra, image.Width, image.Height, _rotation);
+            Canvas.Invalidate();
+        }
+        catch (Exception ex) { Rune.Services.ErrorLog.Default.Write("Picture preview", ex); }
+    }
+
+    private bool ReviewPicture(Rect before)
+    {
+        if (_selected is not { Kind: StampKind.Image } item) return false;
+        _resizeCorner = -1;
+        _draggingStamp = false;
+        _pictureOriginal ??= before;
+        if (_pictureOriginal.Value.Equals(item.Local)) EndPicturePreview();
+        else PictureActions.Visibility = Visibility.Visible;
+        Canvas.Invalidate();
+        return true;
+    }
+
+    private void EndPicturePreview()
+    {
+        _previewVersion++;
+        _picturePreview?.Dispose();
+        _picturePreview = null;
+        _pictureOriginal = null;
+        PictureActions.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplyPicture_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pictureOriginal is not { } before || _selected is not { } item) return;
+        EndPicturePreview();
+        if (item.Local.Width == before.Width && item.Local.Height == before.Height) CommitStampDrag();
+        else CommitStampResize();
+    }
+
+    private void CancelPicture_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pictureOriginal is { } before && _selected is { } item)
+            _selected = (item.Page, item.Index, before, item.Kind);
+        EndPicturePreview();
+        Canvas.Invalidate();
+    }
 
     private bool _draggingStamp;
     private Point _stampDragStart;
@@ -117,6 +175,7 @@ public sealed partial class PdfViewer
         {
             return false;
         }
+        EndPicturePreview();
         _selected = null;
         _draggingStamp = false;
         _resizeCorner = -1;
@@ -165,6 +224,7 @@ public sealed partial class PdfViewer
                     2 => new Point(selected.Local.X, selected.Local.Y),
                     _ => new Point(selected.Local.Right, selected.Local.Y),
                 };
+                BeginPicturePreview();
                 BeginExclusiveGesture(pointer);
                 return true;
             }
@@ -181,11 +241,13 @@ public sealed partial class PdfViewer
                 _dragBefore = selected.Local;
                 _stampDragStart = docPoint;
                 _stampDragOffset = new Point(local.X - selected.Local.X, local.Y - selected.Local.Y);
+                BeginPicturePreview();
                 BeginExclusiveGesture(pointer);
                 return true;
             }
         }
 
+        if (_pictureOriginal != null) return true;
         SelectStampAt(docPoint, TouchSlopPt(touch));
 
         // Never consume the press itself. The hit-test is asynchronous, so
@@ -548,7 +610,10 @@ public sealed partial class PdfViewer
         var box = HighlightRect(selected.Page, pageRect, new TextRect(
             selected.Local.X, selected.Local.Y, selected.Local.Width, selected.Local.Height));
 
-        session.FillRectangle(box, RuneColors.SelectedStampWash(_nightMode));
+        if (_picturePreview is { } preview && (_pictureOriginal != null || _draggingStamp || IsResizingStamp))
+            session.DrawImage(preview, box, preview.Bounds, 0.9f);
+        else if (selected.Kind == StampKind.Text)
+            session.FillRectangle(box, RuneColors.SelectedStampWash(_nightMode));
         session.DrawRectangle(box, RuneColors.SelectedStampBorder(_nightMode), 1.5f,
             new CanvasStrokeStyle { DashStyle = CanvasDashStyle.Dash });
 

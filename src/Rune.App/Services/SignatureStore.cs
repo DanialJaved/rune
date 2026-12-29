@@ -134,6 +134,7 @@ public sealed class SignatureStore
             transform.ScaledHeight = outH;
         }
 
+        if ((ulong)outW * outH > 64 * 1024 * 1024) return null;
         int width = (int)(transposed ? outH : outW);
         int height = (int)(transposed ? outW : outH);
 

@@ -7,6 +7,8 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Microsoft.UI.Xaml.Input;
+using Windows.Foundation;
 
 namespace Rune.Controls;
 
@@ -46,6 +48,16 @@ public sealed partial class DocumentView : UserControl
         _dispatcher = DispatcherQueue.GetForCurrentThread();
         Unloaded += (_, _) => _spareThumbnails.Clear();
         BookmarkList.ItemsSource = _bookmarks;
+        ThumbList.AddHandler(PointerPressedEvent, new PointerEventHandler(ThumbnailPressed), true);
+        ThumbList.AddHandler(PointerMovedEvent, new PointerEventHandler(ThumbnailMoved), true);
+        ThumbList.AddHandler(PointerReleasedEvent, new PointerEventHandler(ThumbnailReleased), true);
+        ThumbList.PointerCanceled += (_, _) => EndThumbnailDrag();
+        ThumbList.PointerCaptureLost += (s, e) =>
+        {
+            if (ReferenceEquals(e.OriginalSource, ThumbList)) EndThumbnailDrag();
+        };
+        ThumbList.AddHandler(DragOverEvent, new DragEventHandler(ThumbList_DragOver), true);
+        ThumbList.AddHandler(DropEvent, new DragEventHandler(ThumbList_Drop), true);
         ThumbList.Loaded += (_, _) => RevealCurrentThumbnail();
         Split.PaneOpened += (_, _) => RevealCurrentThumbnail();
 
@@ -63,25 +75,11 @@ public sealed partial class DocumentView : UserControl
         });
     }
 
-    private bool _beforeSearchOpen;
-
     private void PaneGrip_DragDelta(object sender, Microsoft.UI.Xaml.Controls.Primitives.DragDeltaEventArgs e)
     {
         double min = (double)Application.Current.Resources["SidebarWidth"];
         double max = (double)Application.Current.Resources["SidebarMaxWidth"];
         Split.OpenPaneLength = Math.Clamp(Split.OpenPaneLength + e.HorizontalChange, min, Math.Max(min, Math.Min(max, ActualWidth / 2)));
-    }
-
-    internal ListView Matches => DocumentResults;
-    internal void SetSearchStatus(string message) => ResultsStatus.Text = message;
-
-    internal void ShowSearchResults(bool show)
-    {
-        if (show == (SearchPane.Visibility == Visibility.Visible)) return;
-        if (show) _beforeSearchOpen = IsPaneOpen;
-        NavigationPane.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
-        SearchPane.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        IsPaneOpen = show || _beforeSearchOpen;
     }
 
     public bool IsPaneOpen
@@ -1047,24 +1045,72 @@ public sealed partial class DocumentView : UserControl
 
     // ---- sidebar input: drag-reorder, context menu, keys, external drops ----
 
-    private async void ThumbList_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
+    private (uint Id, Point Start, List<int> Pages)? _pagePress;
+    private bool _movingPages;
+
+    private void ThumbnailPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (args.DropResult != Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move ||
-            _document is not { } document || args.Items.Count == 0)
-        {
-            return;
-        }
+        if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch ||
+            (e.OriginalSource as FrameworkElement)?.DataContext is not ThumbnailItem item) return;
+        var point = e.GetCurrentPoint(ThumbList);
+        if (!point.Properties.IsLeftButtonPressed) return;
+        List<int> pages = ThumbList.SelectedItems.Contains(item)
+            ? ThumbList.SelectedItems.OfType<ThumbnailItem>().Select(t => t.PageIndex).Order().ToList()
+            : [item.PageIndex];
+        _pagePress = (e.Pointer.PointerId, point.Position, pages);
+    }
 
-        var moved = args.Items.OfType<ThumbnailItem>().ToList();
-        if (moved.Count == 0)
+    private void ThumbnailMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_pagePress is not { } press || press.Id != e.Pointer.PointerId) return;
+        var point = e.GetCurrentPoint(ThumbList);
+        if (!point.Properties.IsLeftButtonPressed) { EndThumbnailDrag(); return; }
+        if (!_movingPages)
         {
-            return;
+            if (Math.Abs(point.Position.Y - press.Start.Y) < 5) return;
+            if (!ThumbList.CapturePointer(e.Pointer)) return;
+            _movingPages = true;
         }
-        // Original page indices of the dragged items, and the block's landing
-        // position in the reordered collection (= final ordering).
-        var movedIndices = moved.Select(m => m.PageIndex).OrderBy(i => i).ToList();
-        int destIndex = moved.Min(m => _thumbnails.IndexOf(m));
+        e.Handled = true;
+        ShowInsertionGuide(point.Position);
+        if (ThumbList.ItemsPanelRoot is ItemsStackPanel panel)
+        {
+            if (point.Position.Y < 20 && panel.FirstVisibleIndex > 0)
+                ThumbList.ScrollIntoView(_thumbnails[panel.FirstVisibleIndex - 1]);
+            if (point.Position.Y > ThumbList.ActualHeight - 20 && panel.LastVisibleIndex + 1 < _thumbnails.Count)
+                ThumbList.ScrollIntoView(_thumbnails[panel.LastVisibleIndex + 1]);
+        }
+    }
 
+    private async void ThumbnailReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_pagePress is not { } press || press.Id != e.Pointer.PointerId) return;
+        bool moving = _movingPages;
+        EndThumbnailDrag();
+        if (!moving) return;
+        e.Handled = true;
+        var position = e.GetCurrentPoint(ThumbList).Position;
+        ThumbList.ReleasePointerCapture(e.Pointer);
+        if (position.X >= 0 && position.X < ThumbList.ActualWidth &&
+            position.Y >= 0 && position.Y < ThumbList.ActualHeight)
+            await MoveThumbnailsAsync(press.Pages, DropIndexFromPosition(position, out _));
+    }
+
+    private void EndThumbnailDrag()
+    {
+        _pagePress = null;
+        _movingPages = false;
+        InsertionGuide.Visibility = Visibility.Collapsed;
+    }
+
+    private void ThumbList_DragLeave(object sender, DragEventArgs e)
+        => InsertionGuide.Visibility = Visibility.Collapsed;
+
+    private async Task MoveThumbnailsAsync(List<int> movedIndices, int at)
+    {
+        if (_document is not { } document || movedIndices.Count == 0) return;
+        // PDFium expects the insertion index after removal of all selected pages.
+        int destIndex = at - movedIndices.Count(i => i < at);
         var map = BookmarkRemap.MovePermutation(document.PageCount, movedIndices, destIndex);
         bool isNoOp = true;
         for (int i = 0; i < map.Length && isNoOp; i++)
@@ -1093,30 +1139,29 @@ public sealed partial class DocumentView : UserControl
         }
     }
 
-    private async void AppendBlank_Click(object sender, RoutedEventArgs e)
-        => await InsertBlankPageAsync(_thumbnails.Count);
-
-    private async void AppendPdf_Click(object sender, RoutedEventArgs e)
-        => await PickAndInsertPdfAsync(_thumbnails.Count);
-
     private void ThumbList_DragOver(object sender, DragEventArgs e)
     {
-        if (e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
-        {
-            e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
-            e.Handled = true; // ours — don't let the window-level "open as tab" handler take it
-        }
+        if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+        e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
+        e.Handled = true;
+        e.DragUIOverride.IsGlyphVisible = false;
+        e.DragUIOverride.IsCaptionVisible = false;
+        ShowInsertionGuide(e.GetPosition(ThumbList));
+    }
+
+    private void ShowInsertionGuide(Point position)
+    {
+        DropIndexFromPosition(position, out double edge);
+        GuideOffset.Y = Math.Clamp(edge - 9, 0, Math.Max(0, ThumbList.ActualHeight - 18));
+        InsertionGuide.Visibility = Visibility.Visible;
     }
 
     private async void ThumbList_Drop(object sender, DragEventArgs e)
     {
-        if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems))
-        {
-            return;
-        }
+        InsertionGuide.Visibility = Visibility.Collapsed;
+        int at = DropIndexFromPosition(e.GetPosition(ThumbList), out _);
+        if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
         e.Handled = true;
-
-        int at = ReferenceEquals(sender, ThumbList) ? DropIndexFromPosition(e.GetPosition(ThumbList)) : _thumbnails.Count;
         var items = await e.DataView.GetStorageItemsAsync();
         foreach (var item in items)
         {
@@ -1129,8 +1174,9 @@ public sealed partial class DocumentView : UserControl
     }
 
     /// <summary>Insertion index for a drop at a point in the (vertical) thumbnail list.</summary>
-    private int DropIndexFromPosition(Windows.Foundation.Point position)
+    private int DropIndexFromPosition(Windows.Foundation.Point position, out double edge)
     {
+        edge = 0;
         for (int i = 0; i < _thumbnails.Count; i++)
         {
             if (ThumbList.ContainerFromIndex(i) is ListViewItem container)
@@ -1138,8 +1184,10 @@ public sealed partial class DocumentView : UserControl
                 var top = container.TransformToVisual(ThumbList).TransformPoint(new Windows.Foundation.Point(0, 0));
                 if (position.Y < top.Y + container.ActualHeight / 2)
                 {
+                    edge = top.Y;
                     return i;
                 }
+                edge = top.Y + container.ActualHeight;
             }
         }
         return _thumbnails.Count;

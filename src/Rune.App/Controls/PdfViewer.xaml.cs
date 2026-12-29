@@ -2218,7 +2218,7 @@ public sealed partial class PdfViewer : UserControl
             }
             else
             {
-                CommitStampResize();
+                if (!ReviewPicture(_resizeBefore)) CommitStampResize();
             }
         }
         else if (_draggingStamp)
@@ -2229,7 +2229,7 @@ public sealed partial class PdfViewer : UserControl
             }
             else
             {
-                CommitStampDrag();
+                if (!ReviewPicture(_dragBefore)) CommitStampDrag();
             }
         }
         else if (IsDraggingInFormField)
@@ -2761,7 +2761,7 @@ public sealed partial class PdfViewer : UserControl
 
     private void ResetCursor()
     {
-        Palm.Visibility = ToolBadge.Visibility = MarkerBadge.Visibility = Visibility.Collapsed;
+        ToolBadge.Visibility = MarkerBadge.Visibility = Visibility.Collapsed;
         ShowCursor(CursorFor(ActiveTool));
     }
 
@@ -2788,15 +2788,12 @@ public sealed partial class PdfViewer : UserControl
             if (_pan == null && shape == null && HitTestLink(doc) != null)
                 shape = Microsoft.UI.Input.InputSystemCursorShape.Hand;
             bool palm = _hand && shape == null;
-            Palm.Visibility = palm ? Visibility.Visible : Visibility.Collapsed;
             if (palm)
             {
-                PalmOffset.X = pos.X - 12;
-                PalmOffset.Y = pos.Y - 13;
-                OpenHand.Visibility = _pan == null ? Visibility.Visible : Visibility.Collapsed;
-                ClosedHand.Visibility = _pan != null ? Visibility.Visible : Visibility.Collapsed;
+                _shownCursor = null;
+                ProtectedCursor = HandCursors.Get(_pan != null);
             }
-            ShowCursor(palm ? null : shape ?? CursorFor(ActiveTool));
+            else ShowCursor(shape ?? CursorFor(ActiveTool));
             return;
         }
         if (ActiveTool == AnnotationTool.Highlighter)

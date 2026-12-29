@@ -381,6 +381,20 @@ public class StampTests
     /// this has to hold for any number of resizes.
     /// </summary>
     [Fact]
+    public void ResizeStamp_ShrinkThenEnlargePreservesSourcePixels()
+    {
+        using var doc = PdfDocument.Open(PixelAssert.CorpusPath("hello.pdf"));
+        var pixels = SolidBlack(400, 160);
+        for (int i = 0; i < pixels.Length; i += 8) pixels[i] = 255;
+        doc.AddStamp(0, 60, 400, 200, 80, pixels, 400, 160);
+        var small = doc.ResizeStamp(0, 0, 60, 400, 30, 12);
+        var large = doc.ResizeStamp(0, small!.Value.NewIndex, 60, 400, 400, 160);
+        var image = doc.TryReadStampImage(0, large!.Value.NewIndex);
+        Assert.NotNull(image);
+        Assert.Equal(pixels, image.Bgra);
+    }
+
+    [Fact]
     public void ResizeStamp_RepeatedResizesDoNotCompound()
     {
         using var doc = PdfDocument.Open(PixelAssert.CorpusPath("hello.pdf"));

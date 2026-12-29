@@ -740,6 +740,21 @@ internal static partial class NativeMethods
     [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int FPDFFont_GetFlags(IntPtr font);
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ImageMatrix
+    {
+        public float A, B, C, D, E, F;
+    }
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int FPDFPageObj_GetMatrix(IntPtr obj, out ImageMatrix matrix);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int FPDFPageObj_SetMatrix(IntPtr obj, in ImageMatrix matrix);
+
+    [DllImport(Dll, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int FPDFImageObj_GetImagePixelSize(IntPtr obj, out uint width, out uint height);
+
     /// <summary>
     /// The image's own decoded bitmap, at its native pixel size and ignoring the
     /// object's matrix. Caller destroys it with FPDFBitmap_Destroy.
