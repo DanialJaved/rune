@@ -850,6 +850,14 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        // A flyout is light-dismiss UI: its overlay normally consumes the
+        // next click. Tool panels pass input through to the tool cluster so
+        // a single re-click can disarm the viewer. Also close the old panel
+        // when changing tools (including switching with a keyboard shortcut).
+        if (_activeViewer.ActiveTool != tool)
+        {
+            HideToolOptions();
+        }
         _activeViewer.ActiveTool = tool;
         SyncToolButtons(tool);
         if (tool == AnnotationTool.None)
