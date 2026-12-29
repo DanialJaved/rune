@@ -210,8 +210,7 @@ public sealed partial class PdfDocument
     /// so sending it as a virtual key returns false and changes nothing.
     /// </summary>
     /// <param name="modifier">
-    /// <see cref="FormModifiers"/> flags. Control-key combinations arrive here as
-    /// their control character (Ctrl+A is 1) rather than as a letter plus a flag.
+    /// <see cref="FormModifiers"/> flags. Send Ctrl+A via <see cref="FormKeyDown"/>.
     /// </param>
     public bool FormChar(int pageIndex, int charCode, int modifier = 0)
         => WithFormPage(pageIndex, (form, page) => PdfiumNative.FormOnChar(form, page, charCode, modifier));

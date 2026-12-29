@@ -569,13 +569,8 @@ public sealed partial class PdfViewer
                     page => document.FormChar(page, Backspace, modifier));
                 return true;
 
-            // Ctrl+A likewise arrives as a control character, not as a letter
-            // with a flag: FORM_OnKeyDown(A, ctrl) is refused.
-            case (VirtualKey)0x41 when control: // A
-                DispatchFormEdit(document, _formFocusPage,
-                    page => document.FormChar(page, SelectAll, modifier));
-                return true;
-
+            // PDFium 162 handles Select All on key down.
+            case VirtualKey.A when control:
             case VirtualKey.Delete:
             case VirtualKey.Left:
             case VirtualKey.Right:
@@ -597,9 +592,6 @@ public sealed partial class PdfViewer
 
     /// <summary>ASCII backspace, which is how PDFium's edit control wants it.</summary>
     private const int Backspace = 8;
-
-    /// <summary>Ctrl+A as its control character.</summary>
-    private const int SelectAll = 1;
 
     /// <summary>
     /// The modifier keys held right now, in PDFium's flags. Read from the live

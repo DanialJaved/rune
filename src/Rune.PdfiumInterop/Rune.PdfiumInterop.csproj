@@ -7,7 +7,7 @@
 
   <ItemGroup>
     <!-- Prebuilt pdfium.dll (x64/x86/arm64) from https://github.com/bblanchon/pdfium-binaries -->
-    <PackageReference Include="bblanchon.PDFium.Win32" Version="153.0.7988" />
+    <PackageReference Include="bblanchon.PDFium.Win32" Version="162.0.8244" />
   </ItemGroup>
 
 </Project>
