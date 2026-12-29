@@ -36,7 +36,14 @@ public sealed partial class MainWindow
     {
         if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } presenter)
         {
-            presenter.Restore();
+            if (_state.WindowPlacement is { Maximized: true })
+            {
+                presenter.Maximize();
+            }
+            else
+            {
+                presenter.Restore();
+            }
         }
         Activate();
 

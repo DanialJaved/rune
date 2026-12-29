@@ -28,8 +28,8 @@ namespace Rune.Services;
 /// </summary>
 internal static class SingleInstance
 {
-    // Any stable string works; it is scoped to the current user session.
-    private const string Key = "Rune.MainInstance";
+    // Keep the registered activation source alive for the process lifetime.
+    private static AppInstance? _mainInstance;
 
     /// <summary>
     /// Activations handed over by other processes, waiting for the UI thread.
@@ -59,11 +59,11 @@ internal static class SingleInstance
         }
         catch (Exception ex)
         {
-            // Not fatal: the command line is read again in App.OnLaunched.
+            // Not fatal: fall back to the process command line below.
             ErrorLog.Default.Write("SingleInstance.GetActivatedEventArgs", ex);
         }
 
-        if (!Initial.HasPaths)
+        if (!Initial.HasPaths && !Initial.NewWindow)
         {
             // Packaged file activation also puts the path on the command line,
             // and the unpackaged launch always does; this is the floor that
@@ -78,10 +78,28 @@ internal static class SingleInstance
 
         try
         {
-            AppInstance main = AppInstance.FindOrRegisterForKey(Key);
+            string? stateDir = Environment.GetEnvironmentVariable("RUNE_STATE_DIR");
+            if (string.IsNullOrEmpty(stateDir)) stateDir = null;
+            AppInstance main = AppInstance.FindOrRegisterForKey(LaunchRequest.InstanceKey(stateDir));
             if (main.IsCurrent)
             {
-                main.Activated += OnActivated;
+                _mainInstance = main;
+                _mainInstance.Activated += OnActivated;
+                return false;
+            }
+
+            if (!new AppStateStore(stateDir).Load().Settings.OpenExternalFilesInTabs)
+            {
+                return false; // explicitly requested separate windows
+            }
+
+            // Launch activation carries raw argv, not the other process's
+            // working directory. Explorer gives absolute paths; for a relative
+            // CLI path, keep this launch in its own process so we cannot open
+            // a different file of the same name in the first process's cwd.
+            if (activation?.Kind == ExtendedActivationKind.Launch &&
+                Initial.Paths.Any(path => !Path.IsPathFullyQualified(path)))
+            {
                 return false;
             }
 
@@ -162,7 +180,9 @@ internal static class SingleInstance
             return [];
         }
 
-        IntPtr argv = CommandLineToArgvW(commandLine, out int argc);
+        // Prefix a dummy executable to parse both raw command lines and
+        // args-only payloads using the same Windows quoting/escaping rules.
+        IntPtr argv = CommandLineToArgvW("Rune.exe " + commandLine, out int argc);
         if (argv == IntPtr.Zero)
         {
             return [];
@@ -171,7 +191,7 @@ internal static class SingleInstance
         try
         {
             var args = new List<string>(argc);
-            for (int i = 0; i < argc; i++)
+            for (int i = 1; i < argc; i++)
             {
                 string? arg = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size));
                 if (arg is not null)
@@ -227,13 +247,13 @@ internal static class SingleInstance
         if (done == IntPtr.Zero)
         {
             // No event to wait on: fall back to a blocking wait on a pool thread.
-            Task.Run(() => target.RedirectActivationToAsync(activation).AsTask()).Wait();
+            Task.Run(() => target.RedirectActivationToAsync(activation).AsTask()).GetAwaiter().GetResult();
             return;
         }
 
         try
         {
-            _ = Task.Run(async () =>
+            var redirectTask = Task.Run(async () =>
             {
                 try
                 {
@@ -248,6 +268,12 @@ internal static class SingleInstance
             const uint CWMO_DEFAULT = 0;
             const uint INFINITE = 0xFFFFFFFF;
             _ = CoWaitForMultipleObjects(CWMO_DEFAULT, INFINITE, 1, [done], out _);
+
+            // The event only says the worker finished. Propagate its error,
+            // if any, so the caller falls back to opening a local window
+            // rather than exiting after a failed hand-off. Also join before
+            // releasing the native event handle, even if CoWait returned early.
+            redirectTask.GetAwaiter().GetResult();
         }
         finally
         {

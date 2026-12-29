@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace Rune.Engine;
 
 /// <summary>
@@ -22,6 +25,21 @@ public sealed record LaunchRequest(
 
     public bool HasPaths => Paths.Count > 0;
 
+    /// <summary>
+    /// An isolated state directory is a separate profile. Never hand a demo's
+    /// or test's file to the user's normal reader, or to another test.
+    /// </summary>
+    public static string InstanceKey(string? stateDirectory)
+    {
+        if (string.IsNullOrEmpty(stateDirectory))
+        {
+            return "Rune.MainInstance";
+        }
+
+        string path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stateDirectory)).ToUpperInvariant();
+        return "Rune.MainInstance." + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path)));
+    }
+
     /// <param name="args">Arguments without the executable (argv[1..]).</param>
     public static LaunchRequest Parse(IReadOnlyList<string> args)
     {
@@ -42,7 +60,7 @@ public sealed record LaunchRequest(
             {
                 if (i + 1 < args.Count && int.TryParse(args[i + 1], out int p))
                 {
-                    page = p;
+                    if (p > 0) page = p;
                     i++;
                 }
             }
@@ -52,7 +70,7 @@ public sealed record LaunchRequest(
                     double.TryParse(args[i + 1], System.Globalization.NumberStyles.Float,
                         System.Globalization.CultureInfo.InvariantCulture, out double z))
                 {
-                    zoom = z;
+                    if (double.IsFinite(z) && z > 0) zoom = z;
                     i++;
                 }
             }

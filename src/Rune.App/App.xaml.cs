@@ -42,6 +42,7 @@ public partial class App : Application
     /// tab. One drain at a time keeps arrival order.
     /// </summary>
     private static int _drainScheduled;
+    private static int _initialActivationComplete;
 
     /// <summary>
     /// Moves queued hand-overs from other processes onto the UI thread and
@@ -52,9 +53,9 @@ public partial class App : Application
     /// </summary>
     private static void DrainRedirectedActivations()
     {
-        if (MainWindow is not MainWindow window)
+        if (Volatile.Read(ref _initialActivationComplete) == 0 || MainWindow is not MainWindow window)
         {
-            return; // OnLaunched drains the queue once there is a window
+            return; // OnLaunched drains the queue after its own file(s) have opened
         }
 
         if (Interlocked.Exchange(ref _drainScheduled, 1) != 0)
@@ -62,7 +63,7 @@ public partial class App : Application
             return; // the running drain will pick this one up, or re-arm below
         }
 
-        window.DispatcherQueue.TryEnqueue(async () =>
+        if (!window.DispatcherQueue.TryEnqueue(async () =>
         {
             try
             {
@@ -89,7 +90,12 @@ public partial class App : Application
                     DrainRedirectedActivations();
                 }
             }
-        });
+        }))
+        {
+            // The dispatcher may be shutting down. Don't leave the flag set
+            // if the OS rejected the work item.
+            Interlocked.Exchange(ref _drainScheduled, 0);
+        }
     }
 
     /// <summary>
@@ -128,13 +134,19 @@ public partial class App : Application
         window.RestoreSessionOnStartup = !initial.HasPaths;
         window.Activate();
 
-        if (initial.HasPaths)
+        try
         {
-            await window.OpenFromLaunchAsync(initial);
+            if (initial.HasPaths)
+            {
+                await window.OpenFromLaunchAsync(initial);
+            }
         }
-
-        // Files that other processes handed over while this window was still
-        // being built.
-        DrainRedirectedActivations();
+        finally
+        {
+            // An activation that arrived during the first document's load must
+            // not change the selected tab under its initial page/zoom override.
+            Volatile.Write(ref _initialActivationComplete, 1);
+            DrainRedirectedActivations();
+        }
     }
 }

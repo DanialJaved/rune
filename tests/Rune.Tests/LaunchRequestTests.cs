@@ -5,6 +5,25 @@ namespace Rune.Tests;
 public class LaunchRequestTests
 {
     [Fact]
+    public void ProfileKey_IsolatesNamedProfilesFromDefaultAndEachOther()
+    {
+        string profile = Path.Combine(Path.GetTempPath(), "RUNE-ISOLATED-PROFILE");
+        Assert.NotEqual(LaunchRequest.InstanceKey(null), LaunchRequest.InstanceKey(profile));
+        Assert.NotEqual(LaunchRequest.InstanceKey(profile), LaunchRequest.InstanceKey(profile + "-other"));
+        Assert.Equal(LaunchRequest.InstanceKey(profile),
+            LaunchRequest.InstanceKey(profile.ToLowerInvariant() + Path.DirectorySeparatorChar));
+    }
+
+    [Fact]
+    public void Parse_RejectsNonFiniteZoomAndNonPositivePage()
+    {
+        var request = LaunchRequest.Parse(["file.pdf", "--page", "-1", "--zoom", "NaN"]);
+        Assert.Equal(["file.pdf"], request.Paths);
+        Assert.Null(request.Page);
+        Assert.Null(request.Zoom);
+    }
+
+    [Fact]
     public void Parse_NoArguments_IsEmpty()
     {
         var request = LaunchRequest.Parse([]);

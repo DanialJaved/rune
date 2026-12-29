@@ -462,7 +462,10 @@ dotnet build src/Rune.App/Rune.App.csproj -p:Platform=x64
 
 # Run (accepts an optional PDF path; also --page N --zoom Z for scripted tests).
 # Rune is single-instance: a second launch hands its file to the running window
-# as a new tab and exits (Services/SingleInstance.cs). --new-window opts out.
+# as a new tab and exits (Services/SingleInstance.cs). --new-window opts out,
+# as does Settings > Open files from Explorer as tabs in Rune. RUNE_STATE_DIR
+# selects an isolated activation key; use the same path for a multi-launch test.
+# Use an absolute PDF path for activation across processes.
 src/Rune.App/bin/x64/Debug/net10.0-windows10.0.19041.0/win-x64/Rune.exe [file.pdf] [--new-window]
 
 # Test (427 tests)

@@ -44,6 +44,9 @@ public sealed class AppSettings
     /// <summary>Reopen last session's tabs on launch.</summary>
     public bool RestoreSession { get; set; } = true;
 
+    /// <summary>Route files opened from Explorer to tabs in the running instance.</summary>
+    public bool OpenExternalFilesInTabs { get; set; } = true;
+
     /// <summary>Enable j/k/g/G-style navigation keys.</summary>
     public bool VimKeys { get; set; } = true;
 

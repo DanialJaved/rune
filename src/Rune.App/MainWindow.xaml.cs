@@ -388,6 +388,8 @@ public sealed partial class MainWindow : Window
                 string.Equals(v.FilePath, path, StringComparison.OrdinalIgnoreCase))
             {
                 Tabs.SelectedItem = tabItem;
+                _showHome = false;
+                UpdateStartPageVisibility();
                 return;
             }
         }
@@ -1512,6 +1514,7 @@ public sealed partial class MainWindow : Window
             MinWidth = 160,
         };
         var restoreCheck = new CheckBox { Content = "Reopen last session when started without a file", IsChecked = _state.Settings.RestoreSession };
+        var externalTabsCheck = new CheckBox { Content = "Open files from Explorer as tabs in Rune", IsChecked = _state.Settings.OpenExternalFilesInTabs };
         var sidebarCheck = new CheckBox { Content = "Show the sidebar when a document opens", IsChecked = _state.Settings.SidebarOpenByDefault };
         var thumbsCheck = new CheckBox { Content = "Show recent documents as thumbnails on the start page", IsChecked = _state.Settings.ShowRecentThumbnails };
         var vimCheck = new CheckBox { Content = "Keyboard navigation (j/k scroll, gg/G first/last page, n next hit)", IsChecked = _state.Settings.VimKeys };
@@ -1521,6 +1524,7 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(new TextBlock { Text = "Theme", Opacity = 0.7 });
         panel.Children.Add(themeBox);
         panel.Children.Add(restoreCheck);
+        panel.Children.Add(externalTabsCheck);
         panel.Children.Add(sidebarCheck);
         panel.Children.Add(thumbsCheck);
         panel.Children.Add(vimCheck);
@@ -1545,6 +1549,7 @@ public sealed partial class MainWindow : Window
         {
             _state.Settings.Theme = themeBox.SelectedItem as string ?? "System";
             _state.Settings.RestoreSession = restoreCheck.IsChecked == true;
+            _state.Settings.OpenExternalFilesInTabs = externalTabsCheck.IsChecked == true;
             _state.Settings.SidebarOpenByDefault = sidebarCheck.IsChecked == true;
             _state.Settings.ShowRecentThumbnails = thumbsCheck.IsChecked == true;
             _state.Settings.VimKeys = vimCheck.IsChecked == true;
@@ -2379,20 +2384,32 @@ public sealed partial class MainWindow : Window
             UpdateStartPageVisibility(); // a launch that skipped session restore has nothing else to show
             return;
         }
+        path = Path.GetFullPath(path);
         OpenOrActivate(path);
 
-        // Command-line overrides for scripted testing.
-        if ((initialPage ?? initialZoom) is not null && CurrentView is { } view)
+        // Hold the view for this activation and await its full load even
+        // when there are no overrides, so the next queued file cannot steal
+        // the selection before this one is ready.
+        if (CurrentView is not { } view || !string.Equals(
+            view.FilePath, path, StringComparison.OrdinalIgnoreCase))
         {
-            await view.EnsureLoadedAsync(null);
-            if (initialZoom is double z)
-            {
-                view.Viewer.SetZoom(z);
-            }
-            if (initialPage is int p)
-            {
-                view.Viewer.GoToPage(p - 1);
-            }
+            return;
+        }
+
+        await view.EnsureLoadedAsync(null);
+        if (view.LoadError is not null)
+        {
+            return;
+        }
+
+        // Command-line overrides for scripted testing.
+        if (initialZoom is double z && double.IsFinite(z) && z > 0)
+        {
+            view.Viewer.SetZoom(z);
+        }
+        if (initialPage is int p && p > 0)
+        {
+            view.Viewer.GoToPage(p - 1);
         }
     }
 

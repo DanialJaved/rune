@@ -152,6 +152,7 @@ public class AppStateTests
             var state = new AppStateStore(dir).Load();
 
             Assert.True(state.Settings.SignatureRemoveBackground);
+            Assert.True(state.Settings.OpenExternalFilesInTabs);
             Assert.Equal("Dark", state.Settings.Theme); // the file's own keys still win
         }
         finally
