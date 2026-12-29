@@ -6,7 +6,22 @@ namespace Rune;
 
 public sealed partial class MainWindow
 {
-    private void RestoreWindowPlacement()
+    private bool _placementReady;
+    internal void RestoreWindowPlacement()
+    {
+        try
+        {
+            RestoreWindowPlacementCore();
+        }
+        finally
+        {
+            _placementReady = true;
+            CaptureWindowPlacement();
+            UpdateTabEdgeHitArea();
+        }
+    }
+
+    private void RestoreWindowPlacementCore()
     {
         if (AppWindow.Presenter is not OverlappedPresenter presenter ||
             _state.WindowPlacement is not { IsValid: true } saved)
@@ -48,7 +63,7 @@ public sealed partial class MainWindow
 
     private void CaptureWindowPlacement()
     {
-        if (AppWindow.Presenter is not OverlappedPresenter presenter)
+        if (!_placementReady || AppWindow.Presenter is not OverlappedPresenter presenter)
         {
             return;
         }

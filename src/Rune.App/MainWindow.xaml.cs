@@ -52,7 +52,6 @@ public sealed partial class MainWindow : Window
         _state = _store.Load();
         ApplyTheme(_state.Settings.Theme);
         NightButton.IsChecked = _state.Settings.NightMode;
-        RestoreWindowPlacement();
         AppWindow.Changed += (_, _) =>
         {
             CaptureWindowPlacement();

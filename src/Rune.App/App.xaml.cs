@@ -132,6 +132,9 @@ public partial class App : Application
         // arguments and the packaged File activation before XAML starts.
         var initial = SingleInstance.Initial;
         window.RestoreSessionOnStartup = !initial.HasPaths;
+        // Restoring a maximized window may activate it. Do this only after
+        // the first-activation handler and launch policy are in place.
+        window.RestoreWindowPlacement();
         window.Activate();
 
         try
