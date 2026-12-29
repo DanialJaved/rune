@@ -1,0 +1,64 @@
+using Microsoft.UI.Windowing;
+using Rune.Services;
+using Windows.Graphics;
+
+namespace Rune;
+
+public sealed partial class MainWindow
+{
+    private void RestoreWindowPlacement()
+    {
+        if (AppWindow.Presenter is not OverlappedPresenter presenter ||
+            _state.WindowPlacement is not { IsValid: true } saved)
+        {
+            CaptureWindowPlacement();
+            return;
+        }
+
+        // Pick the display whose current work area is nearest to the saved
+        // normal bounds, including monitors with negative desktop coordinates.
+        var centre = new PointInt32(
+            (int)Math.Clamp((long)saved.X + saved.Width / 2L, int.MinValue, int.MaxValue),
+            (int)Math.Clamp((long)saved.Y + saved.Height / 2L, int.MinValue, int.MaxValue));
+        var display = DisplayArea.GetFromPoint(centre, DisplayAreaFallback.Nearest);
+        if (display is null)
+        {
+            return;
+        }
+
+        var area = display.WorkArea;
+        var placement = saved.FitToWorkArea(area.X, area.Y, area.Width, area.Height);
+        AppWindow.MoveAndResize(new RectInt32(placement.X, placement.Y, placement.Width, placement.Height));
+        _state.WindowPlacement = placement;
+        if (placement.Maximized)
+        {
+            presenter.Maximize();
+        }
+    }
+
+    private void CaptureWindowPlacement()
+    {
+        if (AppWindow.Presenter is not OverlappedPresenter presenter)
+        {
+            return;
+        }
+
+        // Keep the last non-minimized state, including maximized. Capturing a
+        // maximized or minimized rectangle would lose the user's normal size.
+        switch (presenter.State)
+        {
+            case OverlappedPresenterState.Restored:
+                var position = AppWindow.Position;
+                var size = AppWindow.Size;
+                if (size.Width > 0 && size.Height > 0)
+                {
+                    _state.WindowPlacement = new WindowPlacementState(
+                        position.X, position.Y, size.Width, size.Height, false);
+                }
+                break;
+            case OverlappedPresenterState.Maximized when _state.WindowPlacement is { } normal:
+                _state.WindowPlacement = normal with { Maximized = true };
+                break;
+        }
+    }
+}

@@ -52,6 +52,8 @@ public sealed partial class MainWindow : Window
         _state = _store.Load();
         ApplyTheme(_state.Settings.Theme);
         NightButton.IsChecked = _state.Settings.NightMode;
+        RestoreWindowPlacement();
+        AppWindow.Changed += (_, _) => CaptureWindowPlacement();
 
         // With the theme set to "System", flipping Windows' theme changes
         // ActualTheme without going through ApplyTheme — the caption buttons
@@ -85,6 +87,7 @@ public sealed partial class MainWindow : Window
     {
         try
         {
+            CaptureWindowPlacement();
             if (_closeApproved || AllDocumentViews().All(v => !v.IsDirty))
             {
                 return;
@@ -206,6 +209,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _sessionRestored = true;
+        CaptureWindowPlacement();
         try
         {
             await RestoreSessionAsync();

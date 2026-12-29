@@ -167,6 +167,9 @@ public sealed class AppState
     public SessionState Session { get; set; } = new();
     public AppSettings Settings { get; set; } = new();
 
+    /// <summary>Last normal window bounds and whether it was maximized.</summary>
+    public WindowPlacementState? WindowPlacement { get; set; }
+
     public const int MaxRecents = 30;
 
     public RecentFile? FindRecent(string path) =>
