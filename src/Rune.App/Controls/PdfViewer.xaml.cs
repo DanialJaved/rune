@@ -318,7 +318,14 @@ public sealed partial class PdfViewer : UserControl
         Canvas.PointerPressed += Canvas_PointerPressed;
         Canvas.PointerReleased += Canvas_PointerReleased;
         Canvas.RightTapped += Canvas_RightTapped;
-        Canvas.PointerExited += (_, _) => SetLinkCursor(false);
+        Canvas.PointerExited += (_, _) =>
+        {
+            if (_middlePanPointer is null)
+            {
+                SetLinkCursor(false);
+            }
+        };
+        Unloaded += (_, _) => EndMiddleMousePan();
 
         // A gesture the system takes away never raises PointerReleased. Touch
         // makes that routine — the ScrollViewer's pan wins the contact and the
@@ -1618,6 +1625,10 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (TryUpdateMiddleMousePan(e))
+        {
+            return;
+        }
         var doc = DocumentPointFromPointer(e);
 
         if (_isDrawingInk)
@@ -1701,6 +1712,10 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        if (TryBeginMiddleMousePan(e))
+        {
+            return;
+        }
         if (!e.GetCurrentPoint(Canvas).Properties.IsLeftButtonPressed)
         {
             return;
@@ -1832,6 +1847,10 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_PointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (TryEndMiddleMousePan(e, cancelled: false))
+        {
+            return;
+        }
         if (EndPointerGesture(e.Pointer, DocumentPointFromPointer(e), cancelled: false))
         {
             e.Handled = true;
@@ -1845,7 +1864,12 @@ public sealed partial class PdfViewer : UserControl
     /// mid-gesture with panning still switched off.
     /// </summary>
     private void Canvas_PointerCanceled(object sender, PointerRoutedEventArgs e)
-        => EndPointerGesture(e.Pointer, docPoint: null, cancelled: true);
+    {
+        if (!TryEndMiddleMousePan(e, cancelled: true))
+        {
+            EndPointerGesture(e.Pointer, docPoint: null, cancelled: true);
+        }
+    }
 
     /// <summary>
     /// Unwinds whichever drag was in flight and hands panning back. Returns true

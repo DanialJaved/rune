@@ -295,6 +295,7 @@ public sealed partial class MainWindow : Window
         view.OpenSidebarOnLoad = _state.Settings.SidebarOpenByDefault;
         view.Viewer.LinkActivated += Viewer_LinkActivated;
         view.Viewer.NightMode = _state.Settings.NightMode;
+        view.Viewer.MiddleMouseDragScroll = _state.Settings.MiddleMouseDragScroll;
         SeedToolStyles(view.Viewer);
         view.Viewer.DocumentEdited += (_, _) => UpdateDirtyIndicator(view);
         view.Viewer.ActiveToolChanged += (_, tool) => SyncToolButtons(tool);
@@ -1487,6 +1488,7 @@ public sealed partial class MainWindow : Window
         var sidebarCheck = new CheckBox { Content = "Show the sidebar when a document opens", IsChecked = _state.Settings.SidebarOpenByDefault };
         var thumbsCheck = new CheckBox { Content = "Show recent documents as thumbnails on the start page", IsChecked = _state.Settings.ShowRecentThumbnails };
         var vimCheck = new CheckBox { Content = "Keyboard navigation (j/k scroll, gg/G first/last page, n next hit)", IsChecked = _state.Settings.VimKeys };
+        var middlePanCheck = new CheckBox { Content = "Hold middle mouse button to drag the page", IsChecked = _state.Settings.MiddleMouseDragScroll };
 
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(new TextBlock { Text = "Theme", Opacity = 0.7 });
@@ -1495,6 +1497,7 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(sidebarCheck);
         panel.Children.Add(thumbsCheck);
         panel.Children.Add(vimCheck);
+        panel.Children.Add(middlePanCheck);
         panel.Children.Add(new TextBlock
         {
             Text = $"Rune {CurrentVersion}",
@@ -1518,6 +1521,11 @@ public sealed partial class MainWindow : Window
             _state.Settings.SidebarOpenByDefault = sidebarCheck.IsChecked == true;
             _state.Settings.ShowRecentThumbnails = thumbsCheck.IsChecked == true;
             _state.Settings.VimKeys = vimCheck.IsChecked == true;
+            _state.Settings.MiddleMouseDragScroll = middlePanCheck.IsChecked == true;
+            foreach (var view in AllDocumentViews())
+            {
+                view.Viewer.MiddleMouseDragScroll = _state.Settings.MiddleMouseDragScroll;
+            }
             ApplyTheme(_state.Settings.Theme);
             _store.Save(_state);
             PopulateRecents(); // reflect the thumbnails toggle immediately
