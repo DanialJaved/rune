@@ -30,18 +30,24 @@ public sealed partial class MainWindow
             return;
         }
 
-        var area = display.WorkArea;
-        var bounds = display.OuterBounds;
-        // WorkArea.X/Y are relative to the display, while AppWindow.Position
-        // and MoveAndResize(RectInt32) use virtual-screen coordinates.
-        var placement = saved.FitToWorkArea(bounds.X + area.X, bounds.Y + area.Y,
-            area.Width, area.Height);
+        var area = GetScreenWorkArea(display);
+        var placement = saved.FitToWorkArea(area.X, area.Y, area.Width, area.Height);
         AppWindow.MoveAndResize(new RectInt32(placement.X, placement.Y, placement.Width, placement.Height));
         _windowPlacement = placement;
         if (placement.Maximized)
         {
             presenter.Maximize();
         }
+    }
+
+    internal static RectInt32 GetScreenWorkArea(DisplayArea display)
+    {
+        var area = display.WorkArea;
+        var bounds = display.OuterBounds;
+        var origin = WindowPlacementState.ScreenWorkAreaOrigin(
+            bounds.X, bounds.Y, bounds.Width, bounds.Height,
+            area.X, area.Y, area.Width, area.Height);
+        return new RectInt32(origin.X, origin.Y, area.Width, area.Height);
     }
 
     private void CaptureWindowPlacement()

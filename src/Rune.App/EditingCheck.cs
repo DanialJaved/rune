@@ -29,10 +29,10 @@ namespace Rune
                     File.WriteAllText(Path.Combine(dir, "check.txt"), "No secondary display");
                     return;
                 }
-                var bounds = area.WorkArea;
+                var bounds = GetScreenWorkArea(area);
                 if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized } presenter)
                     presenter.Restore();
-                AppWindow.MoveAndResize(bounds, area);
+                AppWindow.MoveAndResize(bounds);
                 if (DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.None)?.IsPrimary != false)
                     throw new InvalidOperationException("Window placement failed");
                 AppWindow.Show(false);

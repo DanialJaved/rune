@@ -156,9 +156,9 @@ public partial class App : Application
             {
                 presenter.Restore();
             }
-            // WorkArea.X/Y are relative to this display; use the display-aware
-            // overload and verify placement before any visible activation.
-            window.AppWindow.MoveAndResize(area.WorkArea, area);
+            // Normalize work-area coordinates and verify secondary placement
+            // before any visible activation.
+            window.AppWindow.MoveAndResize(Rune.MainWindow.GetScreenWorkArea(area));
             if (Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(window.AppWindow.Id,
                 Microsoft.UI.Windowing.DisplayAreaFallback.None)?.IsPrimary != false)
             {
