@@ -390,6 +390,7 @@ public sealed partial class PdfViewer : UserControl
         // page and thumbnails both blank, permanently.
         Unloaded += (_, _) =>
         {
+            ReleaseViewportFallback();
             _schedulerStopped = true;
             _scheduler.Dispose();
         };
@@ -432,6 +433,7 @@ public sealed partial class PdfViewer : UserControl
     /// <summary>Shows a document (ownership stays with the caller) or clears the view.</summary>
     public void SetDocument(PdfDocument? document)
     {
+        ReleaseViewportFallback();
         // Commit any in-flight field edit before letting go of the old document.
         if (_document is not null && IsFormFieldFocused)
         {
@@ -864,6 +866,7 @@ public sealed partial class PdfViewer : UserControl
 
     private void Scroller_ViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
     {
+        RefreshViewportFallback();
         if (_rebasingZoom)
         {
             return;
@@ -2295,6 +2298,7 @@ public sealed partial class PdfViewer : UserControl
         Canvas.Invalidate(new Rect(
             Math.Min(a.X, b.X) - pad, Math.Min(a.Y, b.Y) - pad,
             Math.Abs(a.X - b.X) + 2 * pad, Math.Abs(a.Y - b.Y) + 2 * pad));
+        _viewportFallback?.Invalidate();
     }
 
     // ---------------------------------------------------------------- selection
@@ -2573,6 +2577,9 @@ public sealed partial class PdfViewer : UserControl
 
     private void Canvas_CreateResources(CanvasVirtualControl sender, object args)
     {
+        // The fallback shares Canvas's device; a resource recreation must
+        // discard it so cached bitmaps and the next drawing session agree.
+        ReleaseViewportFallback();
         // First device creation or device-lost recovery: cached bitmaps are
         // tied to the old device and must be rebuilt from scratch.
         ClearCaches();
@@ -2589,6 +2596,7 @@ public sealed partial class PdfViewer : UserControl
             using var session = sender.CreateDrawingSession(region);
             DrawRegion(session, region);
         }
+        ObserveVirtualViewport(args.VisibleRegion);
         // Safety net for regions the virtual control materializes without a
         // ViewChanged (e.g. fast flicks) — coalesced, not per-draw.
         RequestDesiredUpdate();
@@ -2610,10 +2618,13 @@ public sealed partial class PdfViewer : UserControl
         Scroller.Background = brush;
     }
 
-    private void DrawRegion(CanvasDrawingSession session, Rect region)
+    private void DrawRegion(CanvasDrawingSession session, Rect region, bool clearSurround = true)
     {
         bool darkSurround = DarkSurround;
-        session.Clear(RuneColors.ViewerBackground(darkSurround));
+        if (clearSurround)
+            session.Clear(RuneColors.ViewerBackground(darkSurround));
+        else
+            session.FillRectangle(region, RuneColors.ViewerBackground(darkSurround));
 
         if (_layout is null || _document is null)
         {
@@ -2789,6 +2800,7 @@ public sealed partial class PdfViewer : UserControl
 
     private void UpdateDesiredTiles()
     {
+        RefreshViewportFallback();
         if (_layout is null || _document is null)
         {
             _scheduler.SetDesired([]);
@@ -2990,6 +3002,9 @@ public sealed partial class PdfViewer : UserControl
                 request.WidthPx / rs,
                 request.HeightPx / rs);
         Canvas.Invalidate(dirty);
+        // WinUI may never invalidate the clipped band, even though its tile
+        // arrived. The overlay consumes the same cache and needs its own redraw.
+        _viewportFallback?.Invalidate();
     }
 
     /// <summary>Drops a stale mark for a tile whose re-render will never land.</summary>
